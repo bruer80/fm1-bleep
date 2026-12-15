@@ -1,0 +1,184 @@
+# BLEEP FM1 host sim smoke test: 16 steps, triggers on the white keys
+wait 500
+shot boot.png
+splashshot splash.png
+expect page 0
+expect steps 16
+wav run1.wav
+tap PLAY
+wait 100
+expect playing 1
+wait 2000
+expect played >0
+tap PLAY
+wait 100
+tap REC
+wait 100
+expect ntrig 16
+# white key 0 toggles step 0; a black key does nothing
+expect trig0 1
+tapkey w0
+wait 200
+expect trig0 0
+tapkey w0
+wait 200
+expect trig0 1
+# black keys: the groups a draw touches (default: triggers + notes = 3), LFO sync last
+expect scope 3
+tapkey b0
+wait 100
+expect scope 2
+expect trig0 1
+tapkey b0
+wait 100
+expect scope 3
+tapkey b3
+wait 100
+expect scope 11
+expect param3 12
+tap SEQ
+wait 100
+tap SEQ
+wait 100
+tap ARP
+wait 100
+expect param3 12
+expect param8 62
+expect scope 11
+expect lfosync 0
+tapkey b10
+wait 100
+expect lfosync 1
+tap REC
+wait 100
+expect ntrig 16
+tapkey w15
+wait 200
+expect trigf 0
+tapkey w15
+wait 200
+expect trigf 1
+expect dirty 1
+tap PLAY
+wait 1500
+shot play.png
+tap ARP
+wait 500
+tap GLO
+wait 200
+shot seq.png
+turn K1 -15
+wait 200
+expect steps 1
+turn K1 15
+wait 200
+expect steps 16
+# step locks: hold a white key, the knobs edit that step (decay, cutoff, velocity, note); a tap still toggles
+expect dec2 0
+expect trig2 1
+key w2 down
+wait 100
+expect held 4
+turn K1 5
+wait 100
+expect dec2 10
+turn K2 -3
+wait 100
+expect cut2 -6
+turn K3 -2
+wait 100
+expect vel2 90
+turn K4 2
+wait 100
+shot lock.png
+key w2 up
+wait 100
+expect held 0
+expect trig2 1
+key w3 down
+key w4 down
+wait 100
+turn K1 1
+wait 100
+key w3 up
+key w4 up
+wait 100
+expect dec3 2
+expect dec4 2
+expect trig3 1
+expect trig4 1
+tapkey w5
+wait 200
+expect trig5 0
+# ALGORITHM encoder: the cutoff on any page (default 62 %, 2 % a click)
+expect cutoff 62
+turn ALGO 5
+wait 100
+expect cutoff 72
+expect page 4
+turn ALGO -10
+wait 100
+expect cutoff 52
+turn ALGO -100
+wait 100
+expect cutoff 0
+turn ALGO 100
+wait 100
+expect cutoff 100
+# SAVE keeps everything; REC recalls it
+expect scope 11
+tap SAVE
+wait 300
+expect dirty 0
+expect dec2 10
+expect steps 16
+expect page 4
+turn K1 -5
+wait 100
+expect steps 11
+tapkey b0
+wait 100
+expect scope 10
+key w2 down
+wait 100
+turn K1 3
+wait 100
+key w2 up
+wait 100
+expect dec2 16
+tap SEQ
+wait 100
+expect dirty 1
+press HOME
+wait 100
+tap SAVE
+release HOME
+wait 300
+expect dirty 0
+expect steps 16
+expect scope 11
+expect dec2 10
+expect vel2 90
+expect lfosync 1
+# HOME+REC: all off and plain; SEL+REC: all on
+press HOME
+wait 100
+tap REC
+release HOME
+wait 100
+expect dec2 0
+expect vel2 100
+expect ntrig 0
+tap REC
+wait 100
+expect ntrig 16
+tap SAVE
+wait 300
+expect dirty 0
+reboot
+wait 500
+expect scope 11
+expect lfosync 1
+expect steps 16
+expect playing 0
+wavstop
