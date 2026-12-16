@@ -13,6 +13,14 @@ assignable LFO. Made for live use next to a drum machine. Unofficial, independen
 Get `bleep-fm1.fwsc` from the [Releases](../../releases) page and install it with fm1-base's installer
 (`tools/fm1_install.py`, over USB-MIDI, FM-1 connected), or with the web installer of fm1-base.
 
+## Before you flash
+
+Advice from the r/MVaveFM1 community (see their guide, [Before you flash / if your FM-1 won't boot](https://www.reddit.com/r/MVaveFM1/comments/1xzt2xq/read_this_before_flashing_custom_firmware_or_if/)):
+make a full backup first, use only FM-1-compatible firmware with its matching installer, and do not interrupt the update
+(keep the installer tab in the foreground, do not unplug the FM-1, do not let the computer sleep). If it will not boot:
+hold **PLAY** while powering on for the bootloader recovery menu, or **REC** for Download Mode. If unsure, stop and ask
+with your firmware version, installer, OS, cable and the full error message.
+
 ## Quick tour
 
 - **White keys** (16): step triggers. Tap = toggle. Hold a white key and turn **K1-K4** to edit that step: decay, cutoff, velocity, note.
@@ -53,6 +61,13 @@ MPL-2.0 (see `LICENSE`). Built on [fm1-base](https://github.com/charlesvestal/fm
 # Italiano
 
 Una bleep machine per la M-VAVE FM-1, pensata per suonare dal vivo insieme a una drum machine. Non ufficiale, indipendente da M-VAVE.
+
+### Prima di installare
+
+Consigli dalla community di r/MVaveFM1 (guida: [Before you flash / if your FM-1 won't boot](https://www.reddit.com/r/MVaveFM1/comments/1xzt2xq/read_this_before_flashing_custom_firmware_or_if/)):
+fai prima un backup completo, usa solo firmware per FM-1 con il suo installer e non interrompere l'aggiornamento (installer in primo piano,
+FM-1 collegata, computer che non va in stop). Se non parte: tieni premuto **PLAY** all'accensione per il menu di recupero del bootloader,
+oppure **REC** per la modalità Download. Se hai dubbi, fermati e chiedi indicando versione del firmware, installer, sistema, cavo e messaggio di errore completo.
 
 ## Cosa fa
 
