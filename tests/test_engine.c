@@ -5,6 +5,7 @@
 #include <string.h>
 #include <time.h>
 #include "bleep.h"
+#include "fx.h"
 
 static int fails, checks;
 #define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -96,20 +97,8 @@ static void test_random(void)
     bleep_set(&b, P_DENSITY, 0.0f); bleep_randomize(&b, RND_TRIGS);
     for (trigs = 0, s = 0; s < BL_STEPS; s++) trigs += b.project.step[s].trig;
     CHECK(trigs == 1, "density 0: exactly one forced trigger, got %ld", trigs);
-    /* trigger modes */
-    bleep_set(&b, P_DENSITY, 0.5f); bleep_set(&b, P_TRIGMODE, TM_MANUAL);
-    bleep_all_trigs(&b, 0); bleep_toggle_trig(&b, 2); bleep_toggle_trig(&b, 5);
-    {   BleepStep before[BL_STEPS]; int differs = 0;
-        memcpy(before, b.project.step, sizeof before);
-        bleep_randomize(&b, RND_ALL);
-        for (s = 0; s < BL_STEPS; s++) CHECK(b.project.step[s].trig == before[s].trig, "manual: triggers kept (step %d)", s);
-        for (s = 0; s < BL_STEPS; s++) differs |= b.project.step[s].deg != before[s].deg;
-        CHECK(differs, "manual: notes redrawn");
-        memcpy(before, b.project.step, sizeof before);
-        bleep_randomize(&b, RND_TRIGS);
-        for (s = 0; s < BL_STEPS; s++) CHECK(b.project.step[s].deg == before[s].deg, "trigs-only keeps notes");
-    }
-    bleep_set(&b, P_TRIGMODE, TM_RANDOM);
+    /* a new sequence keeps what the scope leaves alone */
+    bleep_set(&b, P_DENSITY, 0.5f);
     {   BleepStep before[BL_STEPS]; int differs = 0;
         bleep_all_trigs(&b, 1); memcpy(before, b.project.step, sizeof before);
         bleep_randomize(&b, RND_NOTES);
@@ -333,10 +322,119 @@ static int same_except(const float *a, const float *b, const int *ids, int n)
     }
     return bad;
 }
+/* ---- the effects ---- */
+static int16_t T_DL[2][FX_DL_N];
+static float T_RV[FX_RV_N];
+static float T_IN[48000 * 4], T_L[48000 * 4], T_R[48000 * 4];
+static void fx_run(Fx *f, const FxParams *p, uint32_t n)
+{
+    uint32_t o = 0;
+    while (o < n) { uint32_t b = n - o > 128u ? 128u : n - o; fx_process(f, p, T_IN + o, T_L + o, T_R + o, b); o += b; }
+}
+static FxParams fxp(void)
+{
+    FxParams p; p.dl_wet = 0; p.dl_fb = 0; p.rv_wet = 0; p.rv_decay = 0.5f; p.rv_tone = 0.6f;
+    p.dl_type = DT_MONO; p.dl_time = 0; p.rv_type = RT_HALL; p.step_samples = 1000.0f; return p;
+}
+static float peak_in(const float *x, uint32_t a, uint32_t b) { float m = 0; uint32_t i; for (i = a; i < b; i++) if (fabsf(x[i]) > m) m = fabsf(x[i]); return m; }
+static double fx_rms(const float *x, uint32_t a, uint32_t b) { double e = 0; uint32_t i; for (i = a; i < b; i++) e += x[i] * x[i]; return sqrt(e / (b - a)); }
+static void test_fx(void)
+{
+    Fx f; FxParams p; uint32_t i, k; int ty, rt;
+    fx_init(&f, 44100.0f, T_DL[0], T_DL[1], T_RV);
+    CHECK(f.soff[2] + 339u <= FX_RV_N, "the reverb's lines fit (%u of %u)", f.soff[2] + 339u, FX_RV_N);
+    /* dry: nothing changes */
+    p = fxp(); for (i = 0; i < 20000; i++) T_IN[i] = 0.5f * sinf(0.05f * (float)i);
+    fx_run(&f, &p, 20000);
+    for (i = 0; i < 20000; i++) CHECK(T_L[i] == T_IN[i] && T_R[i] == T_IN[i], "dry is bit-exact (%u)", i);
+    /* the delay: an impulse comes back after the time, wet only */
+    for (ty = 0; ty < NDT; ty++) {
+        fx_init(&f, 44100.0f, T_DL[0], T_DL[1], T_RV); p = fxp(); p.dl_wet = 1.0f; p.dl_type = ty; p.dl_time = 2;   /* 3/16 = 3000 samples */
+        for (i = 0; i < 48000; i++) T_IN[i] = 0.0f;
+        T_IN[0] = 0.5f; fx_run(&f, &p, 20000);
+        if (ty == DT_ECHO) {
+            CHECK(peak_in(T_L, 2800, 3200) > 0.3f, "echo: the repeat is near 3000 (%f)", peak_in(T_L, 2800, 3200));
+        } else {
+            CHECK(fabsf(T_L[3000] - 0.5f) < 0.02f, "delay %d: left repeat at 3000 (%f)", ty, T_L[3000]);
+        }
+        CHECK(peak_in(T_L, 100, 2700) < 0.001f, "delay %d: nothing before the time", ty);
+        if (ty == DT_DUCK) CHECK(peak_in(T_R, 3480, 3492) > 0.4f && peak_in(T_R, 2900, 3100) < 0.001f, "duck: the second tap is 11 ms later (%f)", peak_in(T_R, 3480, 3492));
+        if (ty == DT_MONO) CHECK(T_R[3000] == T_L[3000], "mono: both sides alike");
+    }
+    {   /* duck: the repeats are quieter while the voice sounds */
+        double rm, rd;
+        for (i = 0; i < 44100; i++) T_IN[i] = 0.4f * sinf(0.07f * (float)i);
+        fx_init(&f, 44100.0f, T_DL[0], T_DL[1], T_RV); p = fxp(); p.dl_wet = 1.0f; p.dl_fb = 0.8f; p.dl_time = 2; p.dl_type = DT_MONO; fx_run(&f, &p, 44100); rm = fx_rms(T_L, 20000, 44100);
+        fx_init(&f, 44100.0f, T_DL[0], T_DL[1], T_RV); p.dl_type = DT_DUCK; fx_run(&f, &p, 44100); rd = fx_rms(T_L, 20000, 44100);
+        CHECK(rd < 0.5 * rm, "duck lowers the repeats under a held sound (%f vs %f)", rd, rm);
+    }
+    {   /* ping pong: left, then right, then left */
+        fx_init(&f, 44100.0f, T_DL[0], T_DL[1], T_RV); p = fxp(); p.dl_wet = 1.0f; p.dl_type = DT_PINGPONG; p.dl_time = 2; p.dl_fb = 0.9f;
+        for (i = 0; i < 48000; i++) T_IN[i] = 0.0f;
+        T_IN[0] = 0.5f; fx_run(&f, &p, 20000);
+        CHECK(T_L[3000] > 0.4f && peak_in(T_R, 2900, 3100) < 0.001f, "ping pong: the first repeat is left");
+        CHECK(T_R[6000] > 0.2f && peak_in(T_L, 5900, 6100) < 0.001f, "ping pong: the second is right (%f)", T_R[6000]);
+        CHECK(T_L[9000] > 0.1f, "ping pong: the third is left again");
+    }
+    {   /* feedback up: it stays finite and in range, in every type and time */
+        for (ty = 0; ty < NDT; ty++) for (k = 0; k < NDIV; k++) {
+            uint32_t seed = 12345u; int bad = 0;
+            fx_init(&f, 44100.0f, T_DL[0], T_DL[1], T_RV); p = fxp(); p.dl_wet = 1.0f; p.dl_fb = 1.0f; p.dl_type = ty; p.dl_time = (int)k; p.rv_wet = 0.5f;
+            for (i = 0; i < 48000; i++) { seed = seed * 1664525u + 1013904223u; T_IN[i] = (float)(int32_t)seed / 2147483648.0f * 0.6f; }
+            for (i = 48000; i < 48000 * 4; i++) T_IN[i] = 0.0f;
+            fx_run(&f, &p, 48000 * 4);
+            for (i = 0; i < 48000 * 4; i++) if (!(T_L[i] == T_L[i]) || !(T_R[i] == T_R[i]) || fabsf(T_L[i]) > 1.0f || fabsf(T_R[i]) > 1.0f) bad++;
+            CHECK(bad == 0, "delay type %d time %u at full feedback: %d bad samples", ty, k, bad);
+        }
+    }
+    {   /* the reverb: a longer decay rings longer; every space and corner is stable; the level is sane */
+        double tail[3][2];
+        for (rt = 0; rt < NRT; rt++) for (k = 0; k < 2; k++) {
+            uint32_t seed = 777u;
+            fx_init(&f, 44100.0f, T_DL[0], T_DL[1], T_RV); p = fxp(); p.rv_wet = 1.0f; p.rv_type = rt; p.rv_decay = k ? 1.0f : 0.1f;
+            for (i = 0; i < 48000 * 4; i++) T_IN[i] = 0.0f;
+            for (i = 0; i < 4410; i++) { seed = seed * 1664525u + 1013904223u; T_IN[i] = (float)(int32_t)seed / 2147483648.0f * 0.5f; }
+            fx_run(&f, &p, 48000 * 4);
+            tail[rt][k] = fx_rms(T_L, 44100 * 2, 44100 * 3);
+            CHECK(fx_rms(T_L, 0, 8000) > 0.002 && fx_rms(T_L, 0, 8000) < 0.5, "reverb %d: level in range (%f)", rt, fx_rms(T_L, 0, 8000));
+        }
+        for (rt = 0; rt < NRT; rt++) CHECK(tail[rt][1] > 4.0 * tail[rt][0] + 1e-9, "reverb %d: decay 1 rings longer than decay 0.1 (%g vs %g)", rt, tail[rt][1], tail[rt][0]);
+        for (rt = 0; rt < NRT; rt++) for (k = 0; k < 4; k++) {
+            uint32_t seed = 99u; int bad = 0;
+            fx_init(&f, 44100.0f, T_DL[0], T_DL[1], T_RV); p = fxp(); p.rv_wet = 1.0f; p.rv_type = rt; p.rv_decay = (k & 1) ? 1.0f : 0.0f; p.rv_tone = (k & 2) ? 1.0f : 0.0f;
+            for (i = 0; i < 48000 * 2; i++) { seed = seed * 1664525u + 1013904223u; T_IN[i] = (float)(int32_t)seed / 2147483648.0f; }
+            fx_run(&f, &p, 48000 * 2);
+            for (i = 0; i < 48000 * 2; i++) if (!(T_L[i] == T_L[i]) || fabsf(T_L[i]) > 1.0f || fabsf(T_R[i]) > 1.0f) bad++;
+            CHECK(bad == 0, "reverb %d corner %u: %d bad samples", rt, k, bad);
+        }
+        /* a change of space on the fly */
+        fx_init(&f, 44100.0f, T_DL[0], T_DL[1], T_RV); p = fxp(); p.rv_wet = 0.6f;
+        for (i = 0; i < 48000; i++) T_IN[i] = 0.4f * sinf(0.03f * (float)i);
+        for (k = 0; k < 6; k++) { p.rv_type = (int)(k % 3); fx_run(&f, &p, 8000); for (i = 0; i < 8000; i++) CHECK(T_L[i] == T_L[i] && fabsf(T_L[i]) <= 1.0f, "space change is clean"); }
+    }
+}
+static void test_timbre(void)
+{
+    Bleep b; float a[4096], c[4096]; int i; double ea = 0.0, ec = 0.0, ed = 0.0;
+    bleep_init(&b, 48000.0f); bleep_set(&b, P_SUB, 0.0f); bleep_trigger(&b, 48);
+    for (i = 0; i < 4096; i += 128) bleep_process(&b, a + i, 128);
+    bleep_init(&b, 48000.0f); bleep_set(&b, P_SUB, 1.0f); bleep_trigger(&b, 48);
+    for (i = 0; i < 4096; i += 128) bleep_process(&b, c + i, 128);
+    for (i = 0; i < 4096; i++) { ea += a[i] * a[i]; ec += c[i] * c[i]; ed += (a[i] - c[i]) * (a[i] - c[i]); CHECK(c[i] == c[i] && fabsf(c[i]) < 1.0f, "sub: finite and in range"); }
+    CHECK(ed > 0.05 * ea, "sub changes the sound (%f of %f)", ed, ea);
+    CHECK(ec > ea, "sub adds energy");
+    CHECK(bleep_params[P_DRIVE].def == 0.5f && bleep_params[P_SUB].def == 0.0f, "sub and drive defaults");
+    for (i = 0; i <= 10; i++) {                       /* every drive setting, with fold and feedback up: no NaN, no overload */
+        int k;
+        bleep_init(&b, 48000.0f); bleep_set(&b, P_DRIVE, i / 10.0f); bleep_set(&b, P_FB, 1.0f); bleep_set(&b, P_FOLD, 1.0f); bleep_set(&b, P_SUB, 1.0f); bleep_trigger(&b, 60);
+        for (k = 0; k < 4096; k += 128) bleep_process(&b, a + k, 128);
+        for (k = 0; k < 4096; k++) CHECK(a[k] == a[k] && fabsf(a[k]) <= 1.5f, "drive %d: sample %d = %f", i, k, a[k]);
+    }
+}
 static void test_scope(void)
 {
     static const struct { uint32_t g; int ids[4]; int n; } G[] = {
-        {RG_SCALE, {P_ROOT, P_SCALE}, 2}, {RG_OSCR, {P_M1_RATIO, P_M2_RATIO}, 2}, {RG_OSCI, {P_M1_IDX, P_M2_IDX}, 2},
+        {RG_SCALE, {P_ROOT, P_SCALE}, 2}, {RG_OSCR, {P_M1_RATIO, P_M2_RATIO}, 2}, {RG_OSCI, {P_M1_IDX, P_M2_IDX, P_FB, P_FOLD}, 4},
         {RG_DEC, {P_ADEC, P_MDEC}, 2}, {RG_PENV, {P_PENV, P_PDEC}, 2}, {RG_RESO, {P_RESO}, 1}, {RG_FENV, {P_FENV}, 1},
         {RG_LFO, {P_LFO_RATE, P_LFO_SHAPE, P_LFO_TARGET, P_LFO_DEPTH}, 4}};
     Bleep b, c; BleepProject pr; int g, seed, s, k;
@@ -531,7 +629,7 @@ static void test_note_coverage(void)
 
 int main(void)
 {
-    test_params(); test_random(); test_clock_internal(); test_clock_external(); test_voice(); test_lfo(); test_scope(); test_lfo_sync(); test_locks(); test_legato(); test_note_coverage(); test_determinism(); test_speed();
+    test_params(); test_random(); test_clock_internal(); test_clock_external(); test_voice(); test_lfo(); test_timbre(); test_fx(); test_scope(); test_lfo_sync(); test_locks(); test_legato(); test_note_coverage(); test_determinism(); test_speed();
     printf("%d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
 }

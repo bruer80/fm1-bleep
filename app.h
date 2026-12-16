@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include "plat.h"
 #include "dsp/bleep.h"
+#include "dsp/fx.h"
 
 #define APP_NAME "BRUER BLEEPY"
 #define APP_SPLASH_RGB RGB(255, 190, 60)

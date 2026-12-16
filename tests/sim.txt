@@ -115,7 +115,7 @@ expect cutoff 62
 turn ALGO 5
 wait 100
 expect cutoff 72
-expect page 4
+expect page 7
 turn ALGO -10
 wait 100
 expect cutoff 52
@@ -132,7 +132,7 @@ wait 300
 expect dirty 0
 expect dec2 10
 expect steps 16
-expect page 4
+expect page 7
 turn K1 -5
 wait 100
 expect steps 11
@@ -175,6 +175,47 @@ expect ntrig 16
 tap SAVE
 wait 300
 expect dirty 0
+# EDIT pressed twice: the second oscillator page (feedback, fold, sub, drive)
+tap EDIT
+wait 100
+expect page 0
+tap EDIT
+wait 100
+expect page 1
+turn K3 5
+wait 50
+expect param29 5
+shot osc2.png
+tap EDIT
+wait 100
+expect page 0
+tap ENV
+wait 100
+expect page 2
+# FX pressed again: filter, delay, reverb, filter
+tap FX
+wait 100
+expect page 3
+tap FX
+wait 100
+expect page 4
+turn K1 30
+wait 50
+expect param31 30
+turn K2 -1
+wait 50
+expect param32 100
+shot delay.png
+tap FX
+wait 100
+expect page 5
+turn K1 20
+wait 50
+expect param35 20
+shot reverb.png
+tap FX
+wait 100
+expect page 3
 reboot
 wait 500
 expect scope 11

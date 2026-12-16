@@ -1,7 +1,7 @@
 /* BLEEP FM1: the app. Part of the unity build (device/unity.c, host/plat_host.c), after the platform:
  * gfx.c and announce.c are in scope.
  *
- *   SEQ          new random sequence: notes, and triggers too when TRIGGERS is RANDOM
+ *   SEQ          new random sequence: the groups lit on the black keys
  *   HOME+SEQ     new triggers only (always)         SEL+SEQ  new notes only
  *   ARP          mutate one or two steps            REC  all steps on        HOME+REC  all steps off
  *   white keys   tap: toggle the trigger of step 1-16     hold + K1-K4: that step's decay, cutoff, velocity, note     black keys: the groups SEQ draws, LFO sync (last)
@@ -10,6 +10,9 @@
  *   K1-K4        the page's four parameters         SAVE  save slot    HOME+SAVE  recall slot    HOME+ALGORITHM  slot */
 
 static Bleep synth;
+static Fx fx;
+static int16_t fx_dl[2][FX_DL_N] PLAT_POOL;            /* the delay lines and the reverb's: the pool RAM (336 KB; 176 KB here) */
+static float fx_rv[FX_RV_N] PLAT_POOL;
 static const uint8_t BLACK_K[11] = PLAT_BLACK_KEYS;
 /* the black keys, left to right: the groups a random draw touches (RG_*), then the LFO's sync switch */
 static const uint32_t BLACK_G[10] = {RG_TRIG, RG_NOTE, RG_SCALE, RG_OSCR, RG_OSCI, RG_DEC, RG_PENV, RG_RESO, RG_FENV, RG_LFO};
@@ -18,17 +21,20 @@ static const char *const BLACK_NAME[11] = {"TRIGGERS", "NOTES", "ROOT AND SCALE"
 static const uint8_t WHITE_K[BL_STEPS] = PLAT_WHITE_KEYS;     /* step n -> the n-th white key, left to right */
 static BleepProject disk_project;
 
-enum { PG_OSC, PG_ENV, PG_FILTER, PG_LFO, PG_SEQ, PG_SCALE, PG_SYNC, NPAGES };
-static const char *const page_names[NPAGES] = {"OSCILLATORS", "ENVELOPES", "FILTER", "LFO", "SEQUENCER", "SCALE",
-                                               "SYNC, MIDI, ALGO"};
+enum { PG_OSC, PG_OSC2, PG_ENV, PG_FILTER, PG_DELAY, PG_REVERB, PG_LFO, PG_SEQ, PG_SCALE, PG_SYNC, NPAGES };
+static const char *const page_names[NPAGES] = {"OSCILLATORS", "TIMBRE", "ENVELOPES", "FILTER", "DELAY", "REVERB", "LFO", "SEQUENCER", "SCALE",
+                                               "SYNC, MIDI"};
 static const int8_t page_params[NPAGES][4] = {
     {P_M1_RATIO, P_M2_RATIO, P_M1_IDX, P_M2_IDX},
+    {P_FB, P_FOLD, P_SUB, P_DRIVE},
     {P_ADEC, P_MDEC, P_PENV, P_PDEC},
     {P_CUTOFF, P_RESO, P_FENV, P_LEVEL},
+    {P_DL_WET, P_DL_TYPE, P_DL_TIME, P_DL_FB},
+    {P_RV_WET, P_RV_TYPE, P_RV_DECAY, P_RV_TONE},
     {P_LFO_RATE, P_LFO_DEPTH, P_LFO_SHAPE, P_LFO_TARGET},
-    {P_STEPS, P_TEMPO, P_DENSITY, P_TRIGMODE},
+    {P_STEPS, P_TEMPO, P_DENSITY, -1},
     {P_ROOT, P_SCALE, P_RANGE, P_OCT},
-    {P_CLOCK, P_MIDICH, P_ALG, -1},
+    {P_CLOCK, P_MIDICH, -1, -1},
 };
 
 static struct {
@@ -107,12 +113,13 @@ static void value_text(int id, char *t)
     switch (id) {
     case P_M1_RATIO:
     case P_M2_RATIO: bl_cat(t, bleep_ratio_text[iv]); break;
-    case P_ALG: bl_cat(t, bleep_alg_name[iv]); break;
+    case P_DL_TYPE: bl_cat(t, fx_dtype_name[iv]); break;
+    case P_DL_TIME: bl_cat(t, fx_div_name[iv]); break;
+    case P_RV_TYPE: bl_cat(t, fx_rtype_name[iv]); break;
     case P_LFO_TARGET: bl_cat(t, bleep_target_name[iv]); break;
     case P_LFO_SHAPE: bl_cat(t, bleep_shape_name[iv]); break;
     case P_SCALE: bl_cat(t, bleep_scale_name[iv]); break;
     case P_ROOT: bl_cat(t, bleep_note_name[iv]); break;
-    case P_TRIGMODE: bl_cat(t, iv == TM_RANDOM ? "RANDOM" : "MANUAL"); break;
     case P_CLOCK: bl_cat(t, iv == CLK_INT ? "INTERNAL" : "EXTERNAL"); break;
     case P_MIDICH:
         if (iv == 0)
@@ -136,24 +143,42 @@ static void value_text(int id, char *t)
 }
 
 /* ---------------------------------------------------------------- audio --- */
+static volatile uint32_t rx_all[NPORTS], rx_clk[NPORTS];     /* MIDI packets in, per port (USB, BLE, TRS), clocks among them */
+static volatile uint8_t rx_last[NPORTS];
 void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
 {
-    float tmp[128];
+    float tmp[128], fl[128], fr[128];
     static float gain_now;
+    FxParams fp;
     float gain = (float)master_q12 / 4096.0f * 8300000.0f;
     uint32_t pkt, off = 0, i;
     int port;
-    while (plat_midi_in(&pkt, &port))
+    while (plat_midi_in(&pkt, &port)) {
+        if (port >= 0 && port < (int)NPORTS) {         /* what arrives, for the SYNC page: raw count per port, clocks, last byte */
+            rx_all[port]++;
+            if (((pkt >> 8) & 0xFFu) == 0xF8u)
+                rx_clk[port]++;
+            rx_last[port] = (uint8_t)(pkt >> 8);
+        }
         bleep_midi(&synth, (uint8_t)(pkt >> 8), (uint8_t)(pkt >> 16), (uint8_t)(pkt >> 24), port);
+    }
     while (off < n) {
         uint32_t block = n - off > 128u ? 128u : n - off;
         bleep_process(&synth, tmp, block);
+        fp.dl_wet = synth.project.p[P_DL_WET];
+        fp.dl_type = (int)synth.project.p[P_DL_TYPE];
+        fp.dl_time = (int)synth.project.p[P_DL_TIME];
+        fp.dl_fb = synth.project.p[P_DL_FB];
+        fp.rv_wet = synth.project.p[P_RV_WET];
+        fp.rv_type = (int)synth.project.p[P_RV_TYPE];
+        fp.rv_decay = synth.project.p[P_RV_DECAY];
+        fp.rv_tone = synth.project.p[P_RV_TONE];
+        fp.step_samples = bleep_step_samples(&synth);
+        fx_process(&fx, &fp, tmp, fl, fr, block);
         for (i = 0; i < block; i++) {
-            int32_t v;
             gain_now += (gain - gain_now) * 0.004f;       /* ~5 ms: turning MASTER does not click */
-            v = (int32_t)(tmp[i] * gain_now);
-            lr[2u * (off + i)] = v;
-            lr[2u * (off + i) + 1u] = v;
+            lr[2u * (off + i)] = (int32_t)(fl[i] * gain_now);
+            lr[2u * (off + i) + 1u] = (int32_t)(fr[i] * gain_now);
         }
         off += block;
     }
@@ -195,6 +220,7 @@ void app_init(void)
 {
     memset(&ui, 0, sizeof ui);
     bleep_init(&synth, 44100.0f);
+    fx_init(&fx, 44100.0f, fx_dl[0], fx_dl[1], fx_rv);
     bleep_seed(&synth, plat_ms() * 2654435761u + 0x2545F491u);
     bleep_randomize(&synth, RND_ALL);
     ui.last_pos = -2;
@@ -235,9 +261,9 @@ static void panel_input(void)
     int shift = (int)((buttons >> B_HOME) & 1u), sel = (int)((buttons >> B_SEL) & 1u), i, d;
     char t[24];
 
-    if (rise & (1u << B_EDIT)) ui.page = PG_OSC;
+    if (rise & (1u << B_EDIT)) ui.page = ui.page == PG_OSC ? PG_OSC2 : PG_OSC;     /* pressed again: the second page */
     if (rise & (1u << B_ENV)) ui.page = PG_ENV;
-    if (rise & (1u << B_FX)) ui.page = PG_FILTER;
+    if (rise & (1u << B_FX)) ui.page = ui.page == PG_FILTER ? PG_DELAY : ui.page == PG_DELAY ? PG_REVERB : PG_FILTER;    /* FX again: delay, then reverb */
     if (rise & (1u << B_LFO)) ui.page = PG_LFO;
     if (rise & (1u << B_GLO)) ui.page = ui.page == PG_SEQ ? PG_SYNC : PG_SEQ;
     if (rise & (1u << B_SEL)) ui.page = PG_SCALE;
@@ -566,9 +592,20 @@ static void draw_body(void)
         cv_text(x, y + 14, &FONT_B, t, C_HI);
     }
     t[0] = 0;
-    bl_cat(t, bleep_alg_name[(int)synth.project.p[P_ALG]]);
-    bl_cat(t, "  ");
     bl_cat(t, bleep_scale_name[(int)synth.project.p[P_SCALE]]);
+    if (ui.page == NPAGES - 1) {                    /* the SYNC page: what the MIDI inputs receive (to find a wiring problem) */
+        char n[12];
+        t[0] = 0;
+        bl_cat(t, "USB ");
+        bl_int((int32_t)rx_all[PORT_USB], n);
+        bl_cat(t, n);
+        bl_cat(t, "  TRS ");
+        bl_int((int32_t)rx_all[PORT_TRS], n);
+        bl_cat(t, n);
+        bl_cat(t, "  CLK ");
+        bl_int((int32_t)(rx_clk[PORT_USB] + rx_clk[PORT_TRS]), n);
+        bl_cat(t, n);
+    }
     cv_text(8, 112, &FONT_XS, t, C_GRAY);
     t[0] = 0;
     bl_cat(t, "SLOT ");
@@ -654,7 +691,8 @@ int app_expect(const char *what, int *got)
     else if (!strcmp(what, "slot")) *got = ui.slot;
     else if (!strcmp(what, "preset")) *got = ui.preset;
     else if (!strcmp(what, "tempo")) *got = (int)synth.project.p[P_TEMPO];
-    else if (!strcmp(what, "alg")) *got = (int)synth.project.p[P_ALG];
+    else if (!strcmp(what, "fb")) *got = (int)(synth.project.p[P_FB] * 100.0f + 0.5f);
+    else if (!strcmp(what, "fold")) *got = (int)(synth.project.p[P_FOLD] * 100.0f + 0.5f);
     else if (!strcmp(what, "oct")) *got = (int)synth.project.p[P_OCT];
     else if (!strcmp(what, "cutoff")) *got = (int)(synth.project.p[P_CUTOFF] * 100.0f + 0.5f);
     else if (!strncmp(what, "dec", 3) && hexd(what[3]) >= 0) *got = bleep_step_value(&synth, hexd(what[3]), SL_DECAY);

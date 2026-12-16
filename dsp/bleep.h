@@ -7,7 +7,7 @@
 
 #define BL_STEPS 16
 #define BL_NPRESETS 6
-#define BL_MAGIC 0x424C5034u            /* "BLP4": the project record; another magic loads nothing */
+#define BL_MAGIC 0x424C5037u            /* "BLP7": the project record; another magic loads nothing */
 
 /* every parameter, in the order the project stores them: a new one goes at the end */
 enum {
@@ -15,16 +15,18 @@ enum {
     P_ADEC, P_MDEC, P_PENV, P_PDEC,                    /* the envelopes */
     P_CUTOFF, P_RESO, P_FENV, P_LEVEL,                 /* the filter and the output */
     P_LFO_RATE, P_LFO_DEPTH, P_LFO_SHAPE, P_LFO_TARGET,
-    P_STEPS, P_TEMPO, P_DENSITY, P_TRIGMODE,           /* the sequencer */
+    P_STEPS, P_TEMPO, P_DENSITY, P_TRIGMODE,           /* the sequencer; P_TRIGMODE is unused (the scope decides) */
     P_ROOT, P_SCALE, P_RANGE, P_CLOCK,
-    P_ALG, P_OCT, P_MIDICH,                            /* P_MIDICH: 0 = notes in are ignored, 1..16 = that channel */
+    P_FB, P_OCT, P_MIDICH,                            /* P_MIDICH: 0 = notes in are ignored, 1..16 = that channel */
     P_LFO_SYNC,                                        /* 0 = the LFO runs free, 1 = it is locked to the step clock */
+    P_FOLD,                                            /* wavefolder after the FM */
+    P_SUB, P_DRIVE,                                    /* a sine one octave down; the output drive */
+    P_DL_WET, P_DL_TYPE, P_DL_TIME, P_DL_FB,           /* the delay (dsp/fx.c) */
+    P_RV_WET, P_RV_TYPE, P_RV_DECAY, P_RV_TONE,        /* the reverb */
     P_COUNT
 };
-enum { ALG_STACK, ALG_PARALLEL, ALG_FAN, NALG };
 enum { LT_CUTOFF, LT_RESO, LT_M1IDX, LT_M2IDX, LT_M1RATIO, LT_M2RATIO, LT_PITCH, LT_DECAY, LT_LEVEL, NLT };
 enum { LS_SINE, LS_TRI, LS_SAW, LS_SQUARE, LS_SH, NLS };
-enum { TM_RANDOM, TM_MANUAL };                         /* P_TRIGMODE: a new sequence draws the triggers, or keeps yours */
 enum { CLK_INT, CLK_EXT };
 enum { RND_ALL, RND_NOTES, RND_TRIGS };
 /* the groups a random draw may touch (BleepProject.scope): the sequence, the scale and the sound */
@@ -46,7 +48,6 @@ typedef struct {
 } BleepParam;
 extern const BleepParam bleep_params[P_COUNT];
 extern const char *const bleep_scale_name[NSCALES];
-extern const char *const bleep_alg_name[NALG];
 extern const char *const bleep_target_name[NLT];
 extern const char *const bleep_shape_name[NLS];
 extern const char *const bleep_ratio_text[NRATIOS];
@@ -81,7 +82,7 @@ typedef struct {
     /* voice */
     int active, attacking;
     float note_pos, note_tgt;                          /* the voice's pitch in MIDI notes (note_tgt: the same, kept for the tests) */
-    float base_hz, ph[3], a_env, m_env, p_env, a_coef, m_coef, p_coef;
+    float base_hz, ph[3], fbz, phs, a_env, m_env, p_env, a_coef, m_coef, p_coef;
     float c1, c2, ic1, ic2, g, a1, a2, a3, k;          /* the filter's coefficients and states */
     /* lfo */
     float lk_dec, lk_cut, lk_lvl, lk_idx;               /* the playing step's locks: decay and cutoff offsets, level, FM depth */
@@ -99,6 +100,7 @@ const char *bleep_preset_name(int i);
 void bleep_randomize(Bleep *b, int what);
 void bleep_randomize_scope(Bleep *b, uint32_t groups); /* a new draw of the groups: sequence, scale, sound */
 void bleep_nudge_scope(Bleep *b, uint32_t groups);     /* a small move: steps mutate, sound parameters shift a little */
+float bleep_step_samples(const Bleep *b);              /* one sixteenth in samples: the tempo, or the external clock */
 float bleep_lfo_cycle(float rate);                     /* synced LFO: the cycle length in steps for the rate parameter */
 void bleep_mutate(Bleep *b);                           /* one or two steps changed, the rest kept */
 void bleep_toggle_trig(Bleep *b, int step);
