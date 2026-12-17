@@ -498,6 +498,17 @@ void bleep_midi(Bleep *b, uint8_t status, uint8_t d1, uint8_t d2, int port)
         if (status == 0xF8u) {
             if (b->since_tick > 0u && b->since_tick < (uint32_t)(b->sr * 0.25f))     /* the tick's length, smoothed */
                 b->ext_tick_len += ((float)b->since_tick - b->ext_tick_len) * (b->ext_tick_len > 0.0f ? 0.1f : 1.0f);
+            if (b->since_tick > 0u && b->since_tick < (uint32_t)(b->sr * 0.25f)) {
+                b->win_samples += b->since_tick;       /* the tempo readout averages 96 ticks, so the block size does not show */
+                if (++b->win_ticks >= 96u) {
+                    float est = 60.0f * b->sr * (float)b->win_ticks / (24.0f * (float)b->win_samples);
+                    b->ext_bpm = b->ext_bpm > 0.0f ? b->ext_bpm + (est - b->ext_bpm) * 0.5f : est;
+                    b->win_ticks = b->win_samples = 0;
+                }
+            } else {
+                b->win_ticks = b->win_samples = 0;     /* a gap: a new clock */
+                b->ext_bpm = 0.0f;
+            }
             b->clk_idle = 0;
             b->since_tick = 0;
             if (b->playing && b->clk_pending < 24u)
@@ -518,6 +529,12 @@ void bleep_midi(Bleep *b, uint8_t status, uint8_t d1, uint8_t d2, int port)
     }
 }
 
+float bleep_ext_bpm(const Bleep *b)
+{
+    if (b->ext_bpm > 0.0f)
+        return b->ext_bpm;
+    return b->ext_tick_len > 1.0f ? b->sr * 60.0f / (24.0f * b->ext_tick_len) : 0.0f;     /* before the first window: the quick estimate */
+}
 int bleep_ext_alive(const Bleep *b) { return b->since_tick < (uint32_t)(b->sr * 0.5f); }
 
 /* ------------------------------------------------------------------------ audio --- */
@@ -647,7 +664,10 @@ int bleep_project_valid(const BleepProject *p)
 }
 void bleep_load(Bleep *b, const BleepProject *p)
 {
+    float clock = b->project.p[P_CLOCK], midich = b->project.p[P_MIDICH];
     b->project = *p;
+    b->project.p[P_CLOCK] = clock;          /* the rig's setup, not part of a pattern: a recall keeps it */
+    b->project.p[P_MIDICH] = midich;
     if (b->pos >= nsteps(b))
         b->pos = nsteps(b) - 1;
 }

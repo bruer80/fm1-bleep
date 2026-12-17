@@ -521,7 +521,18 @@ static void draw_header(void)
             cv_text(x + 10, 10, &FONT_XS, synth.playing ? "PLAY" : "STOP", synth.playing ? C_HI : C_GRAY);
         if (ext)
             cv_text(x + 56, 10, &FONT_XS, "EXT", bleep_ext_alive(&synth) ? C_HI : C_DIM);
-        bl_int((int32_t)synth.project.p[P_TEMPO], t);
+        if (!ext)
+            bl_int((int32_t)synth.project.p[P_TEMPO], t);
+        else if (bleep_ext_alive(&synth)) {               /* the external clock's tempo, not the internal one */
+            static int shown;
+            float v = bleep_ext_bpm(&synth);
+            if (shown == 0 || v - (float)shown > 0.8f || (float)shown - v > 0.8f)     /* it changes only when it really moved */
+                shown = (int)(v + 0.5f);
+            bl_int(shown, t);
+        }
+        else {
+            t[0] = '-'; t[1] = '-'; t[2] = 0;
+        }
         x = 232 - text_w(&FONT_B, t) - 26;
         cv_text(x, 6, &FONT_B, t, C_HI);
         cv_text(x + text_w(&FONT_B, t) + 4, 10, &FONT_XS, "BPM", C_GRAY);

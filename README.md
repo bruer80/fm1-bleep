@@ -49,7 +49,7 @@ Engine tests: `cc -O2 -ffp-contract=off -std=c99 -Ibase/include -Idsp dsp/bleep.
 
 Note: the package identity `id_prefix = "FM-1_7501"` in `fm1.toml` is a development value. Saved slots use the same flash
 offsets as other fm1-base firmwares, so installing one over another can erase the other's slots. Status: tested in the
-simulator and on one FM-1; external clock sync not yet verified live.
+simulator and on one FM-1; external clock sync verified with a drum machine through a Type A TRS adapter.
 
 ## License and credits
 
@@ -100,7 +100,7 @@ Il filtro è un passa-basso a 12 dB/ottava con risonanza, da 80 Hz a 20 kHz, ape
 
 CLOCK = EXTERNAL (pagina SYNC): la bleep machine segue il clock MIDI a 24 ppq e i comandi Start, Continue e Stop. Il primo clock dopo uno Start suona lo step 1. Se il clock arriva da due porte insieme (per esempio USB e TRS), ne segue una sola, quindi non va a velocità doppia.
 
-La FM-1 riceve MIDI solo da USB e dall'ingresso jack da 3,5 mm (servono un adattatore TRS-DIN e il cavo giusto, Type A o Type B). **Da verificare dal vivo**: che la tua drum machine mandi clock e Start/Stop sulla porta che usi, e il tipo di adattatore.
+La FM-1 riceve MIDI solo da USB e dall'ingresso jack da 3,5 mm (servono un adattatore TRS-DIN e il cavo giusto, Type A o Type B). **Verificato dal vivo**: clock e Start/Stop da una drum machine, con adattatore TRS-DIN di tipo A.
 
 I MIDI note-on in ingresso suonano la voce solo se imposti MIDI CH a un canale (default OFF), così le note che la drum machine manda in uscita non fanno suonare la voce per sbaglio.
 

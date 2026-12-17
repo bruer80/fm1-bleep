@@ -413,6 +413,44 @@ static void test_fx(void)
         for (k = 0; k < 6; k++) { p.rv_type = (int)(k % 3); fx_run(&f, &p, 8000); for (i = 0; i < 8000; i++) CHECK(T_L[i] == T_L[i] && fabsf(T_L[i]) <= 1.0f, "space change is clean"); }
     }
 }
+static void test_recall_setup(void)
+{
+    Bleep b; BleepProject p; int i;
+    bleep_init(&b, 44100.0f);
+    p = b.project; p.p[P_CLOCK] = (float)CLK_INT; p.p[P_MIDICH] = 0.0f; p.p[P_TEMPO] = 90.0f;
+    bleep_set(&b, P_CLOCK, (float)CLK_EXT); bleep_set(&b, P_MIDICH, 3.0f);
+    bleep_load(&b, &p);
+    CHECK((int)b.project.p[P_CLOCK] == CLK_EXT, "a recall keeps the clock source");
+    CHECK((int)b.project.p[P_MIDICH] == 3, "a recall keeps the MIDI channel");
+    CHECK((int)b.project.p[P_TEMPO] == 90, "a recall still brings the pattern's tempo");
+    /* the external clock's tempo: 24 ppq at 133 BPM */
+    {
+        float len = 44100.0f * 60.0f / (133.0f * 24.0f);
+        float acc = 0.0f, out[128];
+        uint32_t n = 0;
+        b.playing = 1;
+        for (i = 0; i < 400; i++) {
+            bleep_midi(&b, 0xF8, 0, 0, 0);
+            acc += len;
+            while (acc >= 128.0f) { bleep_process(&b, out, 128); acc -= 128.0f; n++; }
+            if (acc > 0.0f) { bleep_process(&b, out, (uint32_t)acc); acc -= (float)(uint32_t)acc; }
+        }
+        CHECK(fabsf(bleep_ext_bpm(&b) - 133.0f) < 0.7f, "the external tempo is measured (%f)", bleep_ext_bpm(&b));
+        for (i = 0; i < 4; i++) {                    /* and it holds steady for the next windows, with a jittery 64-sample host block */
+            int j; float lo = 999.0f, hi = 0.0f;
+            for (j = 0; j < 96; j++) {
+                float v;
+                bleep_midi(&b, 0xF8, 0, 0, 0);
+                acc += len + (float)((j * 37) % 11 - 5);
+                while (acc >= 64.0f) { bleep_process(&b, out, 64); acc -= 64.0f; }
+                v = bleep_ext_bpm(&b);
+                if (v < lo) lo = v;
+                if (v > hi) hi = v;
+            }
+            CHECK(hi - lo < 1.0f && fabsf(hi - 133.0f) < 0.8f && fabsf(lo - 133.0f) < 0.8f, "tempo steady %d: %f..%f", i, lo, hi);
+        }
+    }
+}
 static void test_timbre(void)
 {
     Bleep b; float a[4096], c[4096]; int i; double ea = 0.0, ec = 0.0, ed = 0.0;
@@ -629,7 +667,7 @@ static void test_note_coverage(void)
 
 int main(void)
 {
-    test_params(); test_random(); test_clock_internal(); test_clock_external(); test_voice(); test_lfo(); test_timbre(); test_fx(); test_scope(); test_lfo_sync(); test_locks(); test_legato(); test_note_coverage(); test_determinism(); test_speed();
+    test_params(); test_random(); test_clock_internal(); test_clock_external(); test_voice(); test_lfo(); test_recall_setup(); test_timbre(); test_fx(); test_scope(); test_lfo_sync(); test_locks(); test_legato(); test_note_coverage(); test_determinism(); test_speed();
     printf("%d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
 }

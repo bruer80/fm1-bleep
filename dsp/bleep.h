@@ -75,6 +75,8 @@ typedef struct {
     float step_acc, step_len;                          /* internal clock, in samples */
     uint32_t tick_phase, clk_pending;                  /* external clock: ticks (24 per quarter), 6 to a step */
     float ext_tick_len;                                /* samples per external tick, smoothed (the synced LFO) */
+    uint32_t win_ticks, win_samples;                   /* the tempo readout: a window of 96 ticks (4 beats) */
+    float ext_bpm;                                     /* its result, 0 until the first window is full */
     uint32_t since_tick;                               /* samples since the last external tick */
     int clk_port;                                      /* the port the clock is taken from, -1 none yet */
     uint32_t clk_idle;                                 /* samples since that port sent a tick */
@@ -114,6 +116,7 @@ void bleep_stop(Bleep *b);
 void bleep_panic(Bleep *b);                            /* stop, and silence the voice at once */
 void bleep_trigger(Bleep *b, int midi_note);           /* the voice, played by hand or by MIDI */
 void bleep_midi(Bleep *b, uint8_t status, uint8_t d1, uint8_t d2, int port);
+float bleep_ext_bpm(const Bleep *b);                   /* the external clock's tempo, 0 if none yet */
 int bleep_ext_alive(const Bleep *b);                   /* an external clock is arriving */
 void bleep_process(Bleep *b, float *mono, uint32_t n); /* n samples, mono, about -1..1 */
 int bleep_project_valid(const BleepProject *p);
