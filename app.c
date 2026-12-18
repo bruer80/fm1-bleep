@@ -6,7 +6,7 @@
  *   ARP          mutate one or two steps            REC  all steps on        HOME+REC  all steps off
  *   white keys   tap: toggle the trigger of step 1-16     hold + K1-K4: that step's decay, cutoff, velocity, note     black keys: the groups SEQ draws, LFO sync (last)
  *   PLAY         start / stop (HOME+PLAY: panic)    OCT- / OCT+  octave
- *   EDIT ENV FX LFO GLO SEL  pages     SELECT  page     ALGORITHM  filter cutoff     PRESET  voice presets
+ *   EDIT ENV FX LFO GLO SEL  pages     SELECT  page     ALGORITHM  filter cutoff     PRESET  sound engine
  *   K1-K4        the page's four parameters         SAVE  save slot    HOME+SAVE  recall slot    HOME+ALGORITHM  slot */
 
 static Bleep synth;
@@ -16,17 +16,19 @@ static float fx_rv[FX_RV_N] PLAT_POOL;
 static const uint8_t BLACK_K[11] = PLAT_BLACK_KEYS;
 /* the black keys, left to right: the groups a random draw touches (RG_*), then the LFO's sync switch */
 static const uint32_t BLACK_G[10] = {RG_TRIG, RG_NOTE, RG_SCALE, RG_OSCR, RG_OSCI, RG_DEC, RG_PENV, RG_RESO, RG_FENV, RG_LFO};
-static const char *const BLACK_NAME[11] = {"TRIGGERS", "NOTES", "ROOT AND SCALE", "RATIOS", "INDEXES", "DECAYS", "PITCH ENV",
+static const char *const BLACK_NAME[11] = {"TRIGGERS", "NOTES", "ROOT AND SCALE", "HARMONICS", "TIMBRE MORPH", "DECAYS", "PITCH ENV",
                                            "RESONANCE", "FILTER ENV", "LFO", "LFO SYNC"};
 static const uint8_t WHITE_K[BL_STEPS] = PLAT_WHITE_KEYS;     /* step n -> the n-th white key, left to right */
 static BleepProject disk_project;
 
 enum { PG_OSC, PG_OSC2, PG_ENV, PG_FILTER, PG_DELAY, PG_REVERB, PG_LFO, PG_SEQ, PG_SCALE, PG_SYNC, NPAGES };
-static const char *const page_names[NPAGES] = {"OSCILLATORS", "TIMBRE", "ENVELOPES", "FILTER", "DELAY", "REVERB", "LFO", "SEQUENCER", "SCALE",
+static const char *const page_names[NPAGES] = {"ENGINE", "VOICE", "ENVELOPES", "FILTER", "DELAY", "REVERB", "LFO", "SEQUENCER", "SCALE",
                                                "SYNC, MIDI"};
+/* the first page carries the name of the engine that is playing */
+static const char *page_title(int pg);
 static const int8_t page_params[NPAGES][4] = {
-    {P_M1_RATIO, P_M2_RATIO, P_M1_IDX, P_M2_IDX},
-    {P_FB, P_FOLD, P_SUB, P_DRIVE},
+    {P_HARM, P_TIMBRE, P_MORPH, P_ADEC},
+    {P_TENV, P_MENV, P_SUB, P_DRIVE},
     {P_ADEC, P_MDEC, P_PENV, P_PDEC},
     {P_CUTOFF, P_RESO, P_FENV, P_LEVEL},
     {P_DL_WET, P_DL_TYPE, P_DL_TIME, P_DL_FB},
@@ -36,6 +38,8 @@ static const int8_t page_params[NPAGES][4] = {
     {P_ROOT, P_SCALE, P_RANGE, P_OCT},
     {P_CLOCK, P_MIDICH, -1, -1},
 };
+
+static const char *page_title(int pg) { return pg == PG_OSC ? pl_engine_name[(int)synth.project.p[P_ENGINE]] : page_names[pg]; }
 
 static struct {
     uint32_t keys, buttons, last_draw;
@@ -111,8 +115,7 @@ static void value_text(int id, char *t)
         return;
     }
     switch (id) {
-    case P_M1_RATIO:
-    case P_M2_RATIO: bl_cat(t, bleep_ratio_text[iv]); break;
+    case P_ENGINE: bl_cat(t, pl_engine_name[iv]); break;
     case P_DL_TYPE: bl_cat(t, fx_dtype_name[iv]); break;
     case P_DL_TIME: bl_cat(t, fx_div_name[iv]); break;
     case P_RV_TYPE: bl_cat(t, fx_rtype_name[iv]); break;
@@ -238,6 +241,7 @@ static void change_param(int id, int detents)
     step = bleep_params[id].discrete ? 1.0f : id == P_CUTOFF ? 0.02f : 0.01f;   /* the cutoff: a wider sweep per click */
     lock = plat_lock();
     bleep_set(&synth, id, synth.project.p[id] + step * (float)detents);
+    bleep_motion_touch(&synth, id);                /* with REC armed and the pattern playing, the movement is remembered */
     plat_unlock(lock);
     ui.dirty = 1;
     ui.redraw = 1;
@@ -294,14 +298,20 @@ static void panel_input(void)
         ui.dirty = 1;
         app_say("MUTATE", "");
     }
-    if (rise & (1u << B_REC)) {                    /* every step on, or (HOME) every step off and plain */
+    if (rise & (1u << B_REC)) {                    /* arm the recording of knob movements; HOME+REC forgets them all */
         lock = plat_lock();
-        bleep_all_trigs(&synth, !shift);
         if (shift)
-            bleep_clear_locks(&synth);
+            bleep_motion_clear(&synth);
+        else
+            bleep_rec(&synth, !synth.rec);
         plat_unlock(lock);
-        ui.dirty = 1;
-        app_say(shift ? "ALL STEPS OFF" : "ALL STEPS ON", "");
+        if (shift) {
+            ui.dirty = 1;
+            app_say("MOTION CLEARED", "");
+        } else {
+            app_say(synth.rec ? "REC ARMED" : "REC OFF", synth.rec ? "TURN KNOBS WHILE PLAYING" : "");
+        }
+        ui.redraw = 1;
     }
     if (rise & (1u << B_PLAY)) {
         lock = plat_lock();
@@ -341,7 +351,7 @@ static void panel_input(void)
         ui.page = (ui.page + d % NPAGES + NPAGES) % NPAGES;
         ui.redraw = 1;
         if (ann_on())
-            ann_say(page_names[ui.page], 0, ANN_NOW);
+            ann_say(page_title(ui.page), 0, ANN_NOW);
     }
     d = plat_enc(EN_ALGO);
     if (d) {
@@ -358,7 +368,7 @@ static void panel_input(void)
     d = plat_enc(EN_PRESET);
     if (d) {
         lock = plat_lock();
-        ui.preset = (ui.preset + d % BL_NPRESETS + BL_NPRESETS) % BL_NPRESETS;
+        ui.preset = ((int)synth.project.p[P_ENGINE] + d % BL_NPRESETS + BL_NPRESETS) % BL_NPRESETS;     /* from the engine now playing: a recalled slot may differ */
         bleep_preset(&synth, ui.preset);
         plat_unlock(lock);
         ui.dirty = 1;
@@ -437,7 +447,7 @@ static void panel_input(void)
             lit |= ((synth.project.scope & BLACK_G[i]) ? 1u : 0u) << BLACK_K[i];
         lit |= (synth.project.p[P_LFO_SYNC] > 0.5f ? 1u : 0u) << BLACK_K[10];
         plat_glow(1);
-        plat_leds((synth.playing ? 1u << B_PLAY : 0u) | (ui.dirty ? 1u << B_SAVE : 0u), lit);
+        plat_leds((synth.playing ? 1u << B_PLAY : 0u) | (synth.rec ? 1u << B_REC : 0u) | (ui.dirty ? 1u << B_SAVE : 0u), lit);
     }
 }
 void app_input_only(void) { panel_input(); }
@@ -519,6 +529,8 @@ static void draw_header(void)
             cv_text(x + 10, 10, &FONT_XS, "WAIT CLK", C_WHITE);
         else
             cv_text(x + 10, 10, &FONT_XS, synth.playing ? "PLAY" : "STOP", synth.playing ? C_HI : C_GRAY);
+        if (synth.rec)
+            cv_text(x + (ext ? 84 : 56), 10, &FONT_XS, "REC", C_HI);
         if (ext)
             cv_text(x + 56, 10, &FONT_XS, "EXT", bleep_ext_alive(&synth) ? C_HI : C_DIM);
         if (!ext)
@@ -590,7 +602,7 @@ static void draw_body(void)
         return;
     }
     cv_begin(240, 144, C_BLACK);
-    cv_text(8, 0, &FONT_XS, page_names[ui.page], C_GRAY);
+    cv_text(8, 0, &FONT_XS, page_title(ui.page), C_GRAY);
     bl_int(ui.page + 1, t);
     bl_cat(t, "/7");
     cv_text(232 - text_w(&FONT_XS, t), 0, &FONT_XS, t, C_DIM);
@@ -667,7 +679,7 @@ void app_frame(void)
     panel_input();
     ann_tick(now);
     if (ann_on() && ann_where())
-        ann_say(page_names[ui.page], 0, ANN_NOW);
+        ann_say(page_title(ui.page), 0, ANN_NOW);
     if (pos != ui.last_pos || playing != ui.last_playing || alive != ui.last_alive) {
         ui.last_pos = pos;
         ui.last_playing = playing;
@@ -700,10 +712,10 @@ int app_expect(const char *what, int *got)
     else if (!strcmp(what, "active")) *got = synth.active;
     else if (!strcmp(what, "dirty")) *got = ui.dirty;
     else if (!strcmp(what, "slot")) *got = ui.slot;
-    else if (!strcmp(what, "preset")) *got = ui.preset;
+    else if (!strcmp(what, "preset")) *got = (int)synth.project.p[P_ENGINE];
     else if (!strcmp(what, "tempo")) *got = (int)synth.project.p[P_TEMPO];
-    else if (!strcmp(what, "fb")) *got = (int)(synth.project.p[P_FB] * 100.0f + 0.5f);
-    else if (!strcmp(what, "fold")) *got = (int)(synth.project.p[P_FOLD] * 100.0f + 0.5f);
+    else if (!strcmp(what, "tenv")) *got = (int)(synth.project.p[P_TENV] * 100.0f + 0.5f);
+    else if (!strcmp(what, "menv")) *got = (int)(synth.project.p[P_MENV] * 100.0f + 0.5f);
     else if (!strcmp(what, "oct")) *got = (int)synth.project.p[P_OCT];
     else if (!strcmp(what, "cutoff")) *got = (int)(synth.project.p[P_CUTOFF] * 100.0f + 0.5f);
     else if (!strncmp(what, "dec", 3) && hexd(what[3]) >= 0) *got = bleep_step_value(&synth, hexd(what[3]), SL_DECAY);
@@ -713,7 +725,13 @@ int app_expect(const char *what, int *got)
     else if (!strcmp(what, "scope")) *got = (int)synth.project.scope;
     else if (!strcmp(what, "lfosync")) *got = (int)synth.project.p[P_LFO_SYNC];
     else if (!strcmp(what, "clock")) *got = (int)synth.project.p[P_CLOCK];
-    else if (!strcmp(what, "alive")) *got = bleep_ext_alive(&synth);
+    else if (!strcmp(what, "rec")) *got = synth.rec;
+    else if (!strcmp(what, "lanes")) {
+        int l, n = 0;
+        for (l = 0; l < BL_LANES; l++)
+            n += synth.project.lane_id[l] >= 0;
+        *got = n;
+    } else if (!strcmp(what, "alive")) *got = bleep_ext_alive(&synth);
     else if (!strcmp(what, "ntrig")) {
         int s, n = 0;
         for (s = 0; s < BL_STEPS; s++)

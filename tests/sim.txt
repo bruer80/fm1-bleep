@@ -12,9 +12,6 @@ wait 2000
 expect played >0
 tap PLAY
 wait 100
-tap REC
-wait 100
-expect ntrig 16
 # white key 0 toggles step 0; a black key does nothing
 expect trig0 1
 tapkey w0
@@ -35,29 +32,26 @@ expect scope 3
 tapkey b3
 wait 100
 expect scope 11
-expect param3 12
+expect param3 55
 tap SEQ
 wait 100
 tap SEQ
 wait 100
 tap ARP
 wait 100
-expect param3 12
+expect param3 55
 expect param8 62
 expect scope 11
 expect lfosync 0
 tapkey b10
 wait 100
 expect lfosync 1
-tap REC
-wait 100
-expect ntrig 16
-tapkey w15
-wait 200
-expect trigf 0
 tapkey w15
 wait 200
 expect trigf 1
+tapkey w15
+wait 200
+expect trigf 0
 expect dirty 1
 tap PLAY
 wait 1500
@@ -160,22 +154,33 @@ expect scope 11
 expect dec2 10
 expect vel2 90
 expect lfosync 1
-# HOME+REC: all off and plain; SEL+REC: all on
+# REC arms the recording of knob movements, HOME+REC forgets them
+expect rec 0
+tap REC
+wait 100
+expect rec 1
+expect lanes 0
+wait 300
+turn ALGO 3
+wait 100
+expect lanes 1
+turn ALGO -3
+wait 100
+expect lanes 1
+tap REC
+wait 100
+expect rec 0
 press HOME
 wait 100
 tap REC
 release HOME
 wait 100
-expect dec2 0
-expect vel2 100
-expect ntrig 0
-tap REC
-wait 100
-expect ntrig 16
+expect rec 0
+expect lanes 0
 tap SAVE
 wait 300
 expect dirty 0
-# EDIT pressed twice: the second oscillator page (feedback, fold, sub, drive)
+# EDIT pressed twice: the second voice page (timbre env, morph env, sub, drive)
 tap EDIT
 wait 100
 expect page 0

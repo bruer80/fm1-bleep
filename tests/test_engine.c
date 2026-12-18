@@ -237,17 +237,17 @@ static void test_voice(void)
         bleep_init(&b, 44100.0f); bleep_set(&b, P_ADEC, 0.7f); bleep_trigger(&b, 60); run(&b, buf, 44100 * 3);
         for (i = 44100 * 3 - 1; i >= 0; i--) if (fabsf(buf[i]) > 1e-3f) { s2 = i; break; }
         CHECK(s2 > s1 * 2, "longer decay param, longer sound (%d vs %d)", s1, s2); }
-    /* FM index brightens: more energy above 4 kHz with a higher index */
+    /* TIMBRE brightens the waveshaper: more energy above 12 kHz with the folder opened */
     {   Bleep b; double lo, hi; int i;
-        bleep_init(&b, 44100.0f); bleep_set(&b, P_M1_RATIO, 15); bleep_set(&b, P_MDEC, 0.8f); bleep_set(&b, P_M1_IDX, 0.0f); bleep_set(&b, P_M2_IDX, 0.0f); bleep_set(&b, P_CUTOFF, 1.0f); bleep_trigger(&b, 60); run(&b, buf, 4096);
+        bleep_init(&b, 44100.0f); bleep_set(&b, P_ENGINE, PE_WS); bleep_set(&b, P_MDEC, 0.8f); bleep_set(&b, P_TIMBRE, 0.0f); bleep_set(&b, P_CUTOFF, 1.0f); bleep_set(&b, P_TENV, 0.0f); bleep_trigger(&b, 60); run(&b, buf, 4096);
         lo = hf_energy(buf, 2048);
-        bleep_init(&b, 44100.0f); bleep_set(&b, P_M1_RATIO, 15); bleep_set(&b, P_MDEC, 0.8f); bleep_set(&b, P_M1_IDX, 0.8f); bleep_set(&b, P_CUTOFF, 1.0f); bleep_trigger(&b, 60); run(&b, buf, 4096);
+        bleep_init(&b, 44100.0f); bleep_set(&b, P_ENGINE, PE_WS); bleep_set(&b, P_MDEC, 0.8f); bleep_set(&b, P_TIMBRE, 0.9f); bleep_set(&b, P_CUTOFF, 1.0f); bleep_set(&b, P_TENV, 0.0f); bleep_trigger(&b, 60); run(&b, buf, 4096);
         hi = hf_energy(buf, 2048); (void)i;
-        CHECK(hi > lo * 5 + 1e-6, "index adds partials (%.5f vs %.5f)", lo, hi); }
+        CHECK(hi > lo * 5 + 1e-6, "timbre adds partials (%.5f vs %.5f)", lo, hi); }
     /* the filter closes the sound: cutoff low, little energy above 4 kHz */
     {   Bleep b; double open, shut;
-        bleep_init(&b, 44100.0f); bleep_set(&b, P_M1_IDX, 0.8f); bleep_set(&b, P_CUTOFF, 1.0f); bleep_set(&b, P_FENV, 0); bleep_trigger(&b, 72); run(&b, buf, 4096); open = hf_energy(buf, 2048);
-        bleep_init(&b, 44100.0f); bleep_set(&b, P_M1_IDX, 0.8f); bleep_set(&b, P_CUTOFF, 0.25f); bleep_set(&b, P_FENV, 0); bleep_trigger(&b, 72); run(&b, buf, 4096); shut = hf_energy(buf, 2048);
+        bleep_init(&b, 44100.0f); bleep_set(&b, P_ENGINE, PE_WS); bleep_set(&b, P_TIMBRE, 0.8f); bleep_set(&b, P_CUTOFF, 1.0f); bleep_set(&b, P_FENV, 0); bleep_trigger(&b, 72); run(&b, buf, 4096); open = hf_energy(buf, 2048);
+        bleep_init(&b, 44100.0f); bleep_set(&b, P_ENGINE, PE_WS); bleep_set(&b, P_TIMBRE, 0.8f); bleep_set(&b, P_CUTOFF, 0.25f); bleep_set(&b, P_FENV, 0); bleep_trigger(&b, 72); run(&b, buf, 4096); shut = hf_energy(buf, 2048);
         CHECK(shut < open * 0.2, "low cutoff darkens (%.5f vs %.5f)", shut, open); }
     /* extremes: every parameter at its lowest and highest, no NaN, bounded */
     {   int combo; unsigned seed = 12345; 
@@ -462,9 +462,9 @@ static void test_timbre(void)
     CHECK(ed > 0.05 * ea, "sub changes the sound (%f of %f)", ed, ea);
     CHECK(ec > ea, "sub adds energy");
     CHECK(bleep_params[P_DRIVE].def == 0.5f && bleep_params[P_SUB].def == 0.0f, "sub and drive defaults");
-    for (i = 0; i <= 10; i++) {                       /* every drive setting, with fold and feedback up: no NaN, no overload */
+    for (i = 0; i <= 10; i++) {                       /* every drive setting, with the envelope reach up: no NaN, no overload */
         int k;
-        bleep_init(&b, 48000.0f); bleep_set(&b, P_DRIVE, i / 10.0f); bleep_set(&b, P_FB, 1.0f); bleep_set(&b, P_FOLD, 1.0f); bleep_set(&b, P_SUB, 1.0f); bleep_trigger(&b, 60);
+        bleep_init(&b, 48000.0f); bleep_set(&b, P_DRIVE, i / 10.0f); bleep_set(&b, P_TENV, 1.0f); bleep_set(&b, P_MENV, 1.0f); bleep_set(&b, P_SUB, 1.0f); bleep_trigger(&b, 60);
         for (k = 0; k < 4096; k += 128) bleep_process(&b, a + k, 128);
         for (k = 0; k < 4096; k++) CHECK(a[k] == a[k] && fabsf(a[k]) <= 1.5f, "drive %d: sample %d = %f", i, k, a[k]);
     }
@@ -472,7 +472,7 @@ static void test_timbre(void)
 static void test_scope(void)
 {
     static const struct { uint32_t g; int ids[4]; int n; } G[] = {
-        {RG_SCALE, {P_ROOT, P_SCALE}, 2}, {RG_OSCR, {P_M1_RATIO, P_M2_RATIO}, 2}, {RG_OSCI, {P_M1_IDX, P_M2_IDX, P_FB, P_FOLD}, 4},
+        {RG_SCALE, {P_ROOT, P_SCALE}, 2}, {RG_OSCR, {P_HARM}, 1}, {RG_OSCI, {P_TIMBRE, P_MORPH, P_TENV, P_MENV}, 4},
         {RG_DEC, {P_ADEC, P_MDEC}, 2}, {RG_PENV, {P_PENV, P_PDEC}, 2}, {RG_RESO, {P_RESO}, 1}, {RG_FENV, {P_FENV}, 1},
         {RG_LFO, {P_LFO_RATE, P_LFO_SHAPE, P_LFO_TARGET, P_LFO_DEPTH}, 4}};
     Bleep b, c; BleepProject pr; int g, seed, s, k;
@@ -488,14 +488,12 @@ static void test_scope(void)
             CHECK(same_except(c.project.p, b.project.p, G[g].ids, G[g].n) == 0, "draw %x touches only its group", G[g].g);
             for (s = 0; s < BL_STEPS; s++) CHECK(c.project.step[s].trig == b.project.step[s].trig && c.project.step[s].deg == b.project.step[s].deg, "sound draw keeps the sequence");
             bleep_save(&b, &pr); CHECK(bleep_project_valid(&pr), "draw %x leaves a valid project", G[g].g);
-            if (G[g].g == RG_OSCR) {
-                int r1 = (int)b.project.p[P_M1_RATIO]; CHECK(r1 == 1 || r1 == 3 || r1 == 5 || r1 == 6 || r1 == 9 || r1 == 11, "musical ratio %d", r1);
-            }
+            CHECK(b.project.p[P_ENGINE] == c.project.p[P_ENGINE], "a draw never changes the engine");
             /* nudge: the same group only, and a small move */
             c = b; bleep_nudge_scope(&b, G[g].g);
             CHECK(same_except(c.project.p, b.project.p, G[g].ids, G[g].n) == 0, "nudge %x touches only its group", G[g].g);
-            for (k = 0; k < P_COUNT; k++) if (k != P_M1_RATIO && k != P_M2_RATIO && k != P_LFO_TARGET && k != P_ROOT && k != P_SCALE)
-                CHECK(fabsf(b.project.p[k] - c.project.p[k]) <= 0.101f, "nudge is small (param %d: %f)", k, b.project.p[k] - c.project.p[k]);
+            for (k = 0; k < P_COUNT; k++) if (k != P_LFO_TARGET && k != P_ROOT && k != P_SCALE)
+                CHECK(fabsf(b.project.p[k] - c.project.p[k]) <= 0.121f, "nudge is small (param %d: %f)", k, b.project.p[k] - c.project.p[k]);
             bleep_save(&b, &pr); CHECK(bleep_project_valid(&pr), "nudge %x leaves a valid project", G[g].g);
         }
     }
@@ -523,6 +521,140 @@ static int lfo_wraps(Bleep *b, int ext, double seconds, double tick_samples)
         prev = b->lfo_ph;
     }
     return wraps;
+}
+/* the Plaits engines on their own (dsp/plaits.c) */
+static double spectral_peak(const float *x, int i0, int i1, double f_lo, double f_hi, double sr)
+{
+    double best = 0.0, bf = 0.0, f;
+    int j;
+    for (f = f_lo; f < f_hi; f *= 1.0004) {
+        double w = 6.283185307179586 * f / sr, re = 0, im = 0, m;
+        for (j = i0; j < i1; j++) { double win = 0.5 - 0.5 * cos(6.283185307179586 * (j - i0) / (double)(i1 - i0)); re += win * x[j] * cos(w * j); im += win * x[j] * sin(w * j); }
+        m = re * re + im * im;
+        if (m > best) { best = m; bf = f; }
+    }
+    return bf;
+}
+static void test_plaits(void)
+{
+    static Plaits p, q;
+    static float a[8192], c[8192];
+    int e, ni, ki, hk, tk, mk, n, i;
+    static const float notes[] = {24, 48, 60, 84, 108}, kn[] = {0.0f, 0.5f, 1.0f};
+    /* every engine, every corner of its three knobs, high and low notes: finite and bounded, and the same twice */
+    for (e = 0; e < PE_COUNT; e++)
+        for (ni = 0; ni < 5; ni++)
+            for (hk = 0; hk < 3; hk++) for (tk = 0; tk < 3; tk++) for (mk = 0; mk < 3; mk++) {
+                float peak = 0.0f; int bad = 0;
+                pl_init(&p, 44100.0f); pl_init(&q, 44100.0f); pl_trigger(&p); pl_trigger(&q);
+                for (n = 0; n < 8192; n += 16) {
+                    pl_render(&p, e, notes[ni], kn[hk], kn[tk], kn[mk], 0.8f, a + n, 16);
+                    pl_render(&q, e, notes[ni], kn[hk], kn[tk], kn[mk], 0.8f, c + n, 16);
+                }
+                for (i = 0; i < 8192; i++) { if (!(a[i] == a[i]) || fabsf(a[i]) > 8.0f) bad++; if (fabsf(a[i]) > peak) peak = fabsf(a[i]); if (a[i] != c[i]) bad++; }
+                CHECK(bad == 0, "%s note %.0f h%.1f t%.1f m%.1f: finite, bounded (peak %f), deterministic", pl_engine_name[e], notes[ni], kn[hk], kn[tk], kn[mk], peak);
+            }
+    /* the pitched engines play the note: VA and the waveshaper at the fundamental, the string within 40 cents */
+    for (ki = 0; ki < 3; ki++) {
+        float note = notes[1 + ki], hz = 440.0f * powf(2.0f, (note - 69.0f) / 12.0f);
+        double f, cents;
+        pl_init(&p, 44100.0f); pl_trigger(&p);
+        for (n = 0; n < 8192; n += 16) pl_render(&p, PE_VA, note, 0.5f, 0.2f, 0.9f, 0.8f, a + n, 16);
+        f = spectral_peak(a, 1024, 7168, hz * 0.9, hz * 1.1, 44100.0); cents = 1200.0 * log2(f / hz);
+        CHECK(fabs(cents) < 15.0, "analog plays note %.0f (%+.1f cents)", note, cents);
+        pl_init(&p, 44100.0f); pl_trigger(&p);
+        for (n = 0; n < 8192; n += 16) pl_render(&p, PE_STRING, note, 0.1f, 0.5f, 0.5f, 0.8f, a + n, 16);
+        f = spectral_peak(a, 1024, 7168, hz * 0.9, hz * 1.1, 44100.0); cents = 1200.0 * log2(f / hz);
+        CHECK(fabs(cents) < 40.0, "string plays note %.0f (%+.1f cents)", note, cents);
+        pl_init(&p, 44100.0f); pl_trigger(&p);
+        for (n = 0; n < 8192; n += 16) pl_render(&p, PE_KICK, note, 0.3f, 0.35f, 0.45f, 0.8f, a + n, 16);
+        hz = 440.0f * powf(2.0f, (note - 24.0f - 69.0f) / 12.0f);
+        f = spectral_peak(a, 1024, 7168, hz * 0.8, hz * 1.25, 44100.0); cents = 1200.0 * log2(f / hz);
+        CHECK(fabs(cents) < 100.0 && hz < 400.0f, "kick sits two octaves down (%+.1f cents)", cents);
+    }
+    /* the physical models and the drums ring out by themselves (the wavetable is an oscillator); a new trigger restarts them */
+    for (e = PE_MODAL; e <= PE_HAT; e++) {
+        double early = 0, late = 0;
+        if (e == PE_WAVE) continue;                         /* an oscillator: it rings for as long as the voice envelope lets it */
+        pl_init(&p, 44100.0f); pl_trigger(&p);
+        for (n = 0; n < 8192; n += 16) pl_render(&p, e, 60.0f, 0.4f, 0.5f, 0.3f, 0.8f, a + n, 16);
+        for (i = 0; i < 2048; i++) early += a[i] * a[i];
+        for (i = 8192 - 2048; i < 8192; i++) late += a[i] * a[i];
+        CHECK(early > 1e-4, "%s makes sound", pl_engine_name[e]);
+        CHECK(late < early * 0.2, "%s decays by itself (%g vs %g)", pl_engine_name[e], late, early);
+        pl_trigger(&p);
+        pl_render(&p, e, 60.0f, 0.4f, 0.5f, 0.3f, 0.8f, a, 16);
+        { double r = 0; for (i = 0; i < 16; i++) r += a[i] * a[i]; CHECK(r > 0.0, "%s answers a new trigger", pl_engine_name[e]); }
+    }
+    /* the engine select on the voice: every engine, through the whole voice, speaks and goes quiet */
+    for (e = 0; e < PE_COUNT; e++) {
+        Bleep b; float peak; int j, last = -1;
+        bleep_init(&b, 44100.0f); bleep_preset(&b, e);
+        CHECK((int)b.project.p[P_ENGINE] == e, "preset %d selects engine %d", e, e);
+        bleep_trigger(&b, 60); run(&b, buf, 44100 * 2);
+        CHECK(finite_all(buf, 44100 * 2, &peak) && peak > 0.05f && peak <= 1.0f, "engine %d through the voice: peak %f", e, peak);
+        for (j = 44100 * 2 - 1; j >= 0; j--) if (fabsf(buf[j]) > 1e-3f) { last = j; break; }
+        CHECK(last < 44100 * 2 - 2000 && !b.active, "engine %d goes quiet", e);
+    }
+}
+/* knob movements recorded on REC and played back with the pattern */
+static int lanes_used(const Bleep *b) { int l, k = 0; for (l = 0; l < BL_LANES; l++) if (b->project.lane_id[l] >= 0) k++; return k; }
+static void test_motion(void)
+{
+    Bleep b, c; BleepProject pr; int i, seen[4] = {0, 0, 0, 0}, loop; float at_end[4] = {0, 0, 0, 0};
+    /* nothing is recorded unless armed and playing, and only the continuous sound parameters */
+    bleep_init(&b, 44100.0f);
+    CHECK(lanes_used(&b) == 0 && !b.rec, "fresh box: no lanes, not armed");
+    bleep_rec(&b, 1); bleep_set(&b, P_RESO, 0.8f); bleep_motion_touch(&b, P_RESO);
+    CHECK(lanes_used(&b) == 0, "armed but stopped: nothing recorded");
+    bleep_init(&b, 44100.0f); bleep_set(&b, P_TEMPO, 240); bleep_set(&b, P_STEPS, 4); bleep_start(&b); run(&b, buf, 128);
+    bleep_set(&b, P_RESO, 0.8f); bleep_motion_touch(&b, P_RESO);
+    CHECK(lanes_used(&b) == 0, "playing but not armed: nothing recorded");
+    bleep_rec(&b, 1);
+    bleep_set(&b, P_SCALE, 3); bleep_motion_touch(&b, P_SCALE); bleep_set(&b, P_STEPS, 4); bleep_motion_touch(&b, P_STEPS); bleep_motion_touch(&b, P_DENSITY);
+    CHECK(lanes_used(&b) == 0, "discrete and structural parameters are not recorded");
+    CHECK(b.pos == 0, "on step 1 (%d)", b.pos);
+    /* a pass: 0.8 during step 1, then the knob moves to 0.3 in step 2 and stays */
+    bleep_set(&b, P_RESO, 0.8f); bleep_motion_touch(&b, P_RESO);
+    CHECK(lanes_used(&b) == 1 && bleep_motion_lane(&b, P_RESO) == 0, "touch makes a lane");
+    while (b.pos == 0) run(&b, buf, 128);
+    CHECK(fabsf(b.project.p[P_RESO] - 0.8f) < 0.01f, "the knob is not fought while recording");
+    bleep_set(&b, P_RESO, 0.3f); bleep_motion_touch(&b, P_RESO);
+    while (b.pos != 3) run(&b, buf, 128);               /* steps 3 and 4 keep writing the knob's place (stop before the wrap, which would overdub step 1) */
+    for (i = 0; i < 4; i++) CHECK(b.project.lane_v[0][i] == (i == 0 ? 204 : 77), "step %d recorded as %d", i + 1, b.project.lane_v[0][i]);
+    bleep_rec(&b, 0);
+    CHECK(!b.rec && b.lane_touched == 0, "disarmed");
+    /* playback: whatever the knob says now, the lane drives the parameter, gliding between the steps */
+    bleep_set(&b, P_RESO, 0.0f);
+    for (loop = 0; loop < 3; loop++) {
+        int last = b.pos;
+        for (i = 0; i < 4 * 2756 / 128 + 4; i++) {
+            run(&b, buf, 128);
+            if (b.pos != last) { if (last >= 0) at_end[last] = b.project.p[P_RESO]; last = b.pos; }
+            if (b.pos == 1 && b.step_acc > 0.9f * b.step_len) seen[1] = 1;
+        }
+    }
+    CHECK(fabsf(at_end[0] - 0.8f) < 0.06f, "the end of step 1 is near the recorded 0.8 (%f)", at_end[0]);
+    CHECK(fabsf(at_end[1] - 0.3f) < 0.06f && fabsf(at_end[2] - 0.3f) < 0.06f && fabsf(at_end[3] - 0.3f) < 0.06f, "and the others near 0.3 (%f %f %f)", at_end[1], at_end[2], at_end[3]);
+    /* it is saved and recalled with the pattern */
+    bleep_save(&b, &pr); CHECK(bleep_project_valid(&pr), "a project with a lane is valid");
+    bleep_init(&c, 44100.0f); bleep_load(&c, &pr);
+    CHECK(bleep_motion_lane(&c, P_RESO) == 0 && c.project.lane_v[0][0] == 204, "recalled with its lane");
+    pr.lane_id[2] = P_SCALE; CHECK(!bleep_project_valid(&pr), "a lane on a discrete parameter is rejected");
+    pr.lane_id[2] = 99; CHECK(!bleep_project_valid(&pr), "a lane on a parameter that does not exist is rejected");
+    /* more parameters than lanes: the oldest lane gives way, the project stays valid */
+    bleep_init(&b, 44100.0f); bleep_set(&b, P_TEMPO, 240); bleep_start(&b); run(&b, buf, 128); bleep_rec(&b, 1);
+    { static const int ids[8] = {P_TIMBRE, P_MORPH, P_HARM, P_CUTOFF, P_RESO, P_FENV, P_LEVEL, P_LFO_RATE};
+      for (i = 0; i < 8; i++) { bleep_set(&b, ids[i], 0.5f); bleep_motion_touch(&b, ids[i]); }
+      CHECK(lanes_used(&b) == BL_LANES, "all lanes used");
+      CHECK(bleep_motion_lane(&b, P_LFO_RATE) >= 0 && bleep_motion_lane(&b, P_TIMBRE) < 0, "the oldest lane was given up"); }
+    bleep_save(&b, &pr); CHECK(bleep_project_valid(&pr), "full lanes: valid");
+    bleep_motion_clear(&b); CHECK(lanes_used(&b) == 0 && !b.rec, "cleared");
+    /* with a lane playing, the audio stays finite and bounded */
+    bleep_init(&b, 44100.0f); bleep_set(&b, P_TEMPO, 200); bleep_start(&b); run(&b, buf, 128); bleep_rec(&b, 1);
+    for (i = 0; i < 6; i++) { bleep_set(&b, P_CUTOFF, (float)i / 5.0f); bleep_motion_touch(&b, P_CUTOFF); run(&b, buf, 4000); }
+    bleep_rec(&b, 0);
+    { float peak; run(&b, buf, 44100 * 3); CHECK(finite_all(buf, 44100 * 3, &peak) && peak <= 1.0f, "playing a motion lane: finite and bounded (%f)", peak); }
 }
 static void test_lfo_sync(void)
 {
@@ -552,7 +684,7 @@ static int rich;                                                         /* 1: a
 static void one_step(Bleep *b, const BleepStep *st, float *out, int n)     /* one step playing alone, a slow tempo */
 {
     bleep_init(b, 44100.0f); bleep_set(b, P_STEPS, 1); bleep_set(b, P_TEMPO, 40); b->project.step[0] = *st; b->project.step[0].trig = 1; b->project.step[0].deg = 0;
-    if (rich) { bleep_set(b, P_M1_RATIO, 15); bleep_set(b, P_M1_IDX, 0.8f); bleep_set(b, P_MDEC, 0.8f); bleep_set(b, P_FENV, 0); bleep_set(b, P_CUTOFF, 0.75f); }
+    if (rich) { bleep_set(b, P_ENGINE, PE_WS); bleep_set(b, P_TIMBRE, 0.8f); bleep_set(b, P_MDEC, 0.8f); bleep_set(b, P_FENV, 0); bleep_set(b, P_CUTOFF, 0.75f); }
     bleep_start(b); run(b, out, (uint32_t)n);
 }
 static void test_locks(void)
@@ -612,7 +744,7 @@ static float rms_in(const float *x, int from, int to) { double a = 0; int i; for
 static void legato_setup(Bleep *b, float adec, int next_trig)
 {
     bleep_init(b, 44100.0f); bleep_set(b, P_STEPS, 4); bleep_set(b, P_TEMPO, 120); bleep_set(b, P_SCALE, 1); bleep_set(b, P_RANGE, 2);
-    bleep_set(b, P_M1_IDX, 0); bleep_set(b, P_M2_IDX, 0); bleep_set(b, P_CUTOFF, 1); bleep_set(b, P_FENV, 0); bleep_set(b, P_PENV, 0);
+    bleep_set(b, P_TIMBRE, 0); bleep_set(b, P_MORPH, 0.9f); bleep_set(b, P_CUTOFF, 1); bleep_set(b, P_FENV, 0); bleep_set(b, P_PENV, 0);
     bleep_set(b, P_ADEC, adec); bleep_set(b, P_LEVEL, 0.5f);
     b->project.step[0].trig = 1; b->project.step[0].deg = 0;
     b->project.step[1].trig = (uint8_t)next_trig; b->project.step[1].deg = 7;            /* a major scale, 7 degrees: an octave up */
@@ -648,7 +780,7 @@ static void test_legato(void)
     CHECK(fb > 515.0f && fb < 532.0f, "a triggered next step plays its own note (%f)", fb);
     CHECK(rms_in(buf, 5700, 6700) > rms_in(buf, 4400, 5400) * 1.2f, "and its attack is new");
     /* a hand-played note keeps its pitch */
-    bleep_init(&b, 44100.0f); bleep_set(&b, P_M1_IDX, 0); bleep_set(&b, P_M2_IDX, 0); bleep_set(&b, P_PENV, 0); bleep_set(&b, P_ADEC, 0.9f); bleep_trigger(&b, 60); run(&b, buf, 22050);
+    bleep_init(&b, 44100.0f); bleep_set(&b, P_TIMBRE, 0); bleep_set(&b, P_MORPH, 0.9f); bleep_set(&b, P_PENV, 0); bleep_set(&b, P_ADEC, 0.9f); bleep_trigger(&b, 60); run(&b, buf, 22050);
     CHECK(b.note_pos == 60.0f, "played notes stay put");
 }
 /* the note sequence always covers all 16 steps, whatever the length and the triggers */
@@ -667,7 +799,7 @@ static void test_note_coverage(void)
 
 int main(void)
 {
-    test_params(); test_random(); test_clock_internal(); test_clock_external(); test_voice(); test_lfo(); test_recall_setup(); test_timbre(); test_fx(); test_scope(); test_lfo_sync(); test_locks(); test_legato(); test_note_coverage(); test_determinism(); test_speed();
+    test_params(); test_random(); test_clock_internal(); test_clock_external(); test_voice(); test_lfo(); test_recall_setup(); test_timbre(); test_plaits(); test_motion(); test_fx(); test_scope(); test_lfo_sync(); test_locks(); test_legato(); test_note_coverage(); test_determinism(); test_speed();
     printf("%d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
 }

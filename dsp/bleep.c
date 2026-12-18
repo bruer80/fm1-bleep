@@ -1,16 +1,17 @@
 /* BLEEP FM1: the engine. See bleep.h. */
 #include "bleep.h"
 #include "fastmath.h"
+#include "plaits.h"
 
 #define CTL_N 16u                       /* samples between control updates (modulation, filter coefficients) */
 #define ROOT_BIAS 0.25f                 /* the chance a random step lands on the root: the line keeps a home */
 
 const BleepParam bleep_params[P_COUNT] = {
     /* name        lo     hi   def  discrete */
-    {"M1 RATIO",   0.0f, 15.0f,  1.0f, 1},
-    {"M2 RATIO",   0.0f, 15.0f,  6.0f, 1},
-    {"M1 INDEX",   0.0f,  1.0f, 0.45f, 0},
-    {"M2 INDEX",   0.0f,  1.0f, 0.12f, 0},
+    {"ENGINE",     0.0f,  6.0f,  0.0f, 1},
+    {"HARMONICS",  0.0f,  1.0f, 0.50f, 0},
+    {"TIMBRE",     0.0f,  1.0f, 0.45f, 0},
+    {"MORPH",      0.0f,  1.0f, 0.55f, 0},
     {"AMP DECAY",  0.0f,  1.0f, 0.42f, 0},
     {"MOD DECAY",  0.0f,  1.0f, 0.14f, 0},
     {"PITCH ENV",  0.0f,  1.0f, 0.30f, 0},
@@ -31,11 +32,11 @@ const BleepParam bleep_params[P_COUNT] = {
     {"SCALE",      0.0f,  7.0f,  2.0f, 1},
     {"RANGE",      1.0f,  4.0f,  2.0f, 1},
     {"CLOCK",      0.0f,  1.0f,  0.0f, 1},
-    {"FEEDBACK",   0.0f,  1.0f,  0.0f, 0},
+    {"TIMBRE ENV", 0.0f,  1.0f,  0.0f, 0},
     {"OCTAVE",    -2.0f,  2.0f,  0.0f, 1},
     {"MIDI CH",    0.0f, 16.0f,  0.0f, 1},
     {"LFO SYNC",   0.0f,  1.0f,  0.0f, 1},
-    {"FOLD",       0.0f,  1.0f,  0.0f, 0},
+    {"MORPH ENV",  0.0f,  1.0f,  0.0f, 0},
     {"SUB",        0.0f,  1.0f,  0.0f, 0},
     {"DRIVE",      0.0f,  1.0f,  0.5f, 0},
     {"DLY WET",    0.0f,  1.0f,  0.0f, 0},
@@ -50,14 +51,10 @@ const BleepParam bleep_params[P_COUNT] = {
 
 const char *const bleep_scale_name[NSCALES] = {"CHROMATIC", "MAJOR", "MINOR", "PENT MIN", "PENT MAJ", "PHRYGIAN",
                                                "HARM MIN", "WHOLE"};
-const char *const bleep_target_name[NLT] = {"CUTOFF", "RESO", "M1 INDEX", "M2 INDEX", "M1 RATIO", "M2 RATIO", "PITCH",
+const char *const bleep_target_name[NLT] = {"CUTOFF", "RESO", "TIMBRE", "MORPH", "HARMONICS", "DRIVE", "PITCH",
                                             "DECAY", "LEVEL"};
 const char *const bleep_shape_name[NLS] = {"SINE", "TRIANGLE", "SAW", "SQUARE", "S&H"};
-const char *const bleep_ratio_text[NRATIOS] = {"0.25", "0.5", "0.75", "1", "1.41", "1.5", "2", "2.5", "2.76", "3",
-                                               "3.5", "4", "5", "6", "7", "8"};
 const char *const bleep_note_name[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
-static const float RATIO[NRATIOS] = {0.25f, 0.5f, 0.75f, 1.0f, 1.41f, 1.5f, 2.0f, 2.5f, 2.76f, 3.0f, 3.5f, 4.0f,
-                                     5.0f, 6.0f, 7.0f, 8.0f};
 static const uint8_t SC_LEN[NSCALES] = {12, 7, 7, 5, 5, 7, 7, 6};
 static const uint8_t SC[NSCALES][12] = {
     {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11},
@@ -70,18 +67,18 @@ static const uint8_t SC[NSCALES][12] = {
     {0, 2, 4, 6, 8, 10},
 };
 
-/* the voice presets: parameters P_M1_RATIO .. P_LFO_TARGET in order, then the carrier's feedback and the folder */
-typedef struct { const char *name; float v[16]; float fb, fold; } Preset;
+/* the presets: one per Plaits engine, in the order of the engine enum. Parameters P_ENGINE .. P_LFO_TARGET in order,
+   then the envelopes' reach on TIMBRE and MORPH */
+typedef struct { const char *name; float v[16]; float tenv, menv; } Preset;
 static const Preset PRESETS[BL_NPRESETS] = {
-    /* darker and drier than a stock FM keyboard: low-ratio modulators for weight, a short pluck on the modulation,
-       a pitch drop for the thump, and a resonant filter that closes with the modulation */
-    {"BLEEP",  {1, 6, .45f, .12f, .42f, .20f, .30f, .12f, .62f, .35f, .45f, .70f, .30f, 0, 0, 0}, 0.0f, 0.0f},
-    {"PING",   {3, 6, .28f, .10f, .50f, .30f, .20f, .10f, .72f, .20f, .30f, .70f, .30f, 0, 0, 0}, 0.0f, 0.45f},
-    {"ZAP",    {1, 3, .50f, .15f, .30f, .22f, .75f, .15f, .55f, .45f, .50f, .65f, .30f, 0, 0, 0}, 0.35f, 0.0f},
-    {"BELL",   {10, 8, .30f, .25f, .75f, .65f, .00f, .20f, .80f, .10f, .20f, .60f, .30f, 0, 0, 0}, 0.0f, 0.40f},
-    {"ACID",   {1, 3, .40f, .20f, .30f, .20f, .10f, .10f, .40f, .65f, .65f, .70f, .30f, 0, 0, 0}, 0.50f, 0.50f},
-    {"WOBBLE", {1, 6, .45f, .25f, .40f, .30f, .15f, .12f, .50f, .40f, .35f, .65f, .40f, .60f, 0, LT_CUTOFF},
-     0.25f, 0.55f},
+    /*      engine  harm   timb   morph  adec   mdec   penv   pdec   cut    reso   fenv   level  lrate ld ls lt */
+    {"ANALOG",   {0, .50f, .45f, .55f, .42f, .14f, .30f, .12f, .62f, .35f, .45f, .70f, .30f, 0, 0, 0}, 0.00f, 0.00f},
+    {"WAVESHAPER", {1, .50f, .35f, .35f, .42f, .20f, .20f, .12f, .70f, .25f, .35f, .65f, .30f, 0, 0, 0}, 0.45f, 0.00f},
+    {"MODAL",    {2, .30f, .55f, .45f, .55f, .20f, .00f, .12f, .80f, .15f, .15f, .60f, .30f, 0, 0, 0}, 0.00f, 0.00f},
+    {"STRING",   {3, .10f, .55f, .50f, .60f, .20f, .00f, .12f, .80f, .15f, .15f, .65f, .30f, 0, 0, 0}, 0.00f, 0.00f},
+    {"KICK",     {4, .30f, .35f, .45f, .40f, .20f, .00f, .12f, .95f, .10f, .00f, .75f, .30f, 0, 0, 0}, 0.00f, 0.00f},
+    {"WAVETABLE", {5, .20f, .30f, .30f, .42f, .20f, .15f, .12f, .70f, .25f, .35f, .65f, .30f, 0, 0, 0}, 0.40f, 0.00f},
+    {"HI-HAT",   {6, .50f, .60f, .30f, .30f, .20f, .00f, .12f, 1.00f, .10f, .00f, .65f, .30f, 0, 0, 0}, 0.00f, 0.00f},
 };
 
 /* ------------------------------------------------------------------ small things --- */
@@ -126,10 +123,10 @@ void bleep_preset(Bleep *b, int i)
         return;
     for (k = 0; k < 16; k++)
         b->project.p[k] = pclamp(k, PRESETS[i].v[k]);
-    b->project.p[P_FB] = PRESETS[i].fb;
-    b->project.p[P_FOLD] = PRESETS[i].fold;
+    b->project.p[P_TENV] = PRESETS[i].tenv;
+    b->project.p[P_MENV] = PRESETS[i].menv;
     b->project.p[P_SUB] = 0.0f;
-    b->project.p[P_DRIVE] = i == 4 ? 0.62f : 0.5f;      /* ACID pushes the output harder */
+    b->project.p[P_DRIVE] = 0.5f;
 }
 const char *bleep_preset_name(int i) { return i >= 0 && i < BL_NPRESETS ? PRESETS[i].name : ""; }
 
@@ -197,7 +194,6 @@ void bleep_mutate(Bleep *b)
 }
 
 /* ------------------------------------------------------------------ sound draws --- */
-static const uint8_t NICE_RATIO[] = {1, 3, 5, 6, 9, 11};      /* 0.5 1 1.5 2 3 4: the ratios that stay musical */
 static float rndr(Bleep *b, float lo, float hi) { return lo + (hi - lo) * rnd01(b); }
 static void setp(Bleep *b, int id, float v) { b->project.p[id] = pclamp(id, v); }
 static void nudge(Bleep *b, int id, float amount) { setp(b, id, b->project.p[id] + (rnd01(b) * 2.0f - 1.0f) * amount); }
@@ -216,14 +212,13 @@ void bleep_randomize_scope(Bleep *b, uint32_t g)
         setp(b, P_SCALE, (float)rndi(b, NSCALES));
     }
     if (g & RG_OSCR) {
-        setp(b, P_M1_RATIO, (float)NICE_RATIO[rndi(b, (int)sizeof NICE_RATIO)]);
-        setp(b, P_M2_RATIO, (float)NICE_RATIO[rndi(b, (int)sizeof NICE_RATIO)]);
+        setp(b, P_HARM, rndr(b, 0.10f, 0.90f));
     }
     if (g & RG_OSCI) {
-        setp(b, P_M1_IDX, rndr(b, 0.20f, 0.70f));
-        setp(b, P_M2_IDX, rndr(b, 0.00f, 0.30f));
-        setp(b, P_FB, rndr(b, 0.00f, 0.60f));
-        setp(b, P_FOLD, rndr(b, 0.00f, 0.50f));
+        setp(b, P_TIMBRE, rndr(b, 0.15f, 0.85f));
+        setp(b, P_MORPH, rndr(b, 0.15f, 0.85f));
+        setp(b, P_TENV, rndr(b, 0.00f, 0.50f));
+        setp(b, P_MENV, rndr(b, 0.00f, 0.40f));
     }
     if (g & RG_DEC) {
         setp(b, P_ADEC, rndr(b, 0.25f, 0.60f));
@@ -251,14 +246,13 @@ void bleep_nudge_scope(Bleep *b, uint32_t g)
     if (g & (RG_TRIG | RG_NOTE))
         bleep_mutate(b);
     if (g & RG_OSCR) {
-        int id = (rnd(b) & 1u) ? P_M1_RATIO : P_M2_RATIO;
-        setp(b, id, b->project.p[id] + ((rnd(b) & 1u) ? 1.0f : -1.0f));
+        nudge(b, P_HARM, 0.12f);
     }
     if (g & RG_OSCI) {
-        nudge(b, P_M1_IDX, 0.10f);
-        nudge(b, P_M2_IDX, 0.06f);
-        nudge(b, P_FB, 0.08f);
-        nudge(b, P_FOLD, 0.08f);
+        nudge(b, P_TIMBRE, 0.10f);
+        nudge(b, P_MORPH, 0.10f);
+        nudge(b, P_TENV, 0.08f);
+        nudge(b, P_MENV, 0.08f);
     }
     if (g & RG_DEC) {
         nudge(b, P_ADEC, 0.10f);
@@ -337,22 +331,104 @@ static void voice_on(Bleep *b, int note, const BleepStep *st)
     b->lk_dec = st ? 0.01f * (float)st->dec : 0.0f;
     b->lk_cut = st ? 0.01f * (float)st->cut : 0.0f;
     b->lk_lvl = st ? 0.01f * (float)(100 - st->soft) : 1.0f;
-    b->lk_idx = 0.75f + 0.25f * b->lk_lvl;       /* a softer step is a little rounder too */
+    b->lk_idx = 0.2f + 0.8f * b->lk_lvl;          /* Plaits's accent: a softer step is a little duller and rounder too */
     b->note_pos = b->note_tgt = (float)note;
-    b->fbz = 0.0f;
+    if (!b->active)
+        pl_reset(&b->pl);                          /* nothing left ringing in a resonator or a string: a clean start */
+    pl_trigger(&b->pl);                            /* the oscillators restart: the same attack every time */
     b->phs = 0.0f;
-    b->ph[0] = b->ph[1] = b->ph[2] = 0.0f;       /* the same attack every time: a percussive voice */
     b->a_env = 0.0f;
     b->attacking = 1;
     b->m_env = 1.0f;
     b->p_env = 1.0f;
     b->active = 1;
     voice_update(b);
-    b->t1s = b->t1;
-    b->t2s = b->t2;
 }
 
 void bleep_trigger(Bleep *b, int midi_note) { voice_on(b, midi_note < 0 ? 0 : midi_note > 127 ? 127 : midi_note, 0); }
+
+/* ------------------------------------------------------------------ recorded knob movements --- */
+int bleep_motion_ok(int id) { return id >= 0 && id < P_COUNT && !bleep_params[id].discrete && id != P_DENSITY; }
+int bleep_motion_lane(const Bleep *b, int id)
+{
+    int l;
+    for (l = 0; l < BL_LANES; l++)
+        if (b->project.lane_id[l] == id)
+            return l;
+    return -1;
+}
+static uint8_t motion_q8(const Bleep *b, int id)
+{
+    const BleepParam *q = &bleep_params[id];
+    float n = (b->project.p[id] - q->lo) / (q->hi - q->lo);
+    int k = (int)(n * 255.0f + 0.5f);
+    return (uint8_t)(k < 0 ? 0 : k > 255 ? 255 : k);
+}
+static float motion_val(const Bleep *b, int l, int s)
+{
+    const BleepParam *q = &bleep_params[b->project.lane_id[l]];
+    return q->lo + (q->hi - q->lo) * ((float)b->project.lane_v[l][s] * (1.0f / 255.0f));
+}
+void bleep_rec(Bleep *b, int on)
+{
+    b->rec = on ? 1 : 0;
+    if (!on)
+        b->lane_touched = 0;
+}
+void bleep_motion_clear(Bleep *b)
+{
+    int l, s;
+    for (l = 0; l < BL_LANES; l++) {
+        b->project.lane_id[l] = -1;
+        for (s = 0; s < BL_STEPS; s++)
+            b->project.lane_v[l][s] = 0;
+    }
+    b->lane_touched = 0;
+    b->rec = 0;
+}
+void bleep_motion_touch(Bleep *b, int id)
+{
+    int l, s;
+    if (!b->rec || !b->playing || b->pos < 0 || !bleep_motion_ok(id))
+        return;
+    l = bleep_motion_lane(b, id);
+    if (l < 0) {                                     /* a new lane: a free one, or the oldest one's place */
+        for (l = 0; l < BL_LANES && b->project.lane_id[l] >= 0; l++)
+            ;
+        if (l >= BL_LANES) {
+            l = b->lane_rr;
+            b->lane_rr = (b->lane_rr + 1) % BL_LANES;
+        }
+        b->project.lane_id[l] = (int8_t)id;
+        for (s = 0; s < BL_STEPS; s++)               /* the steps not yet visited hold the value the knob has now */
+            b->project.lane_v[l][s] = motion_q8(b, id);
+    }
+    b->project.lane_v[l][b->pos] = motion_q8(b, id);
+    b->lane_touched |= 1u << l;
+}
+/* playback, once per control tick: each lane glides from the previous step's value to this step's across the step */
+static void motion_apply(Bleep *b)
+{
+    int l, n = nsteps(b), prev;
+    float frac;
+    if (!b->playing || b->pos < 0)
+        return;
+    prev = b->pos > 0 ? b->pos - 1 : n - 1;
+    if ((int)b->project.p[P_CLOCK] == CLK_EXT)
+        frac = (float)b->tick_phase * (1.0f / 6.0f);
+    else
+        frac = b->step_len > 1.0f ? b->step_acc / b->step_len : 0.0f;
+    frac = fm_clampf(frac, 0.0f, 1.0f);
+    for (l = 0; l < BL_LANES; l++) {
+        int id = b->project.lane_id[l];
+        float a, z;
+        if (id < 0 || (b->rec && ((b->lane_touched >> l) & 1u)))   /* the lane being recorded follows the hand */
+            continue;
+        a = motion_val(b, l, prev);
+        z = motion_val(b, l, b->pos);
+        b->project.p[id] = a + (z - a) * frac;
+    }
+}
 
 static void step_advance(Bleep *b)
 {
@@ -361,6 +437,12 @@ static void step_advance(Bleep *b)
         np = 0;
     b->pos = np;
     b->steps_played++;
+    if (b->rec && b->lane_touched) {                 /* a lane being recorded keeps writing where the knob stands, step after step */
+        int l;
+        for (l = 0; l < BL_LANES; l++)
+            if (((b->lane_touched >> l) & 1u) && b->project.lane_id[l] >= 0)
+                b->project.lane_v[l][np] = motion_q8(b, b->project.lane_id[l]);
+    }
     if (b->project.step[np].trig)
         voice_on(b, bleep_note(b, np), &b->project.step[np]);
     else if (b->active)                            /* a note still ringing over a step with no trigger: legato, the pitch jumps to this
@@ -407,21 +489,21 @@ static void lfo_update(Bleep *b)
     b->lfo_val = v;
 }
 
-/* what the voice needs from its parameters, the envelopes and the LFO: frequencies, indexes, filter */
+/* what the voice needs from its parameters, the envelopes and the LFO: the engine's inputs, the pitch, the filter */
 static void voice_update(Bleep *b)
 {
     const float *p = b->project.p;
     float depth = p[P_LFO_DEPTH], v = b->lfo_val, l = v * depth;
-    float cut_oct = 0.0f, res_add = 0.0f, i1 = 0.0f, i2 = 0.0f, r1_oct = 0.0f, r2_oct = 0.0f, pit_st = 0.0f,
+    float cut_oct = 0.0f, res_add = 0.0f, tim_add = 0.0f, mor_add = 0.0f, harm_add = 0.0f, drv_add = 0.0f, pit_st = 0.0f,
           dec_oct = 0.0f, lvl = 1.0f;
-    float t, st, f, fc, res, idx1, idx2;
+    float t, st, fc, res;
     switch ((int)p[P_LFO_TARGET]) {
     case LT_CUTOFF: cut_oct = 3.0f * l; break;
     case LT_RESO: res_add = 0.5f * l; break;
-    case LT_M1IDX: i1 = 0.5f * l; break;
-    case LT_M2IDX: i2 = 0.5f * l; break;
-    case LT_M1RATIO: r1_oct = 0.5f * l; break;
-    case LT_M2RATIO: r2_oct = 0.5f * l; break;
+    case LT_TIMBRE: tim_add = 0.5f * l; break;
+    case LT_MORPH: mor_add = 0.5f * l; break;
+    case LT_HARM: harm_add = 0.5f * l; break;
+    case LT_DRIVE: drv_add = 0.5f * l; break;
     case LT_PITCH: pit_st = 12.0f * depth * l; break;               /* the depth squared: fine control for vibrato */
     case LT_DECAY: dec_oct = 2.0f * l; break;
     case LT_LEVEL: lvl = 1.0f - depth * (0.5f - 0.5f * v); break;
@@ -435,18 +517,13 @@ static void voice_update(Bleep *b)
     b->m_coef = fm_exp2f(-9.966f / (t * b->sr));
     t = 0.003f * fm_exp2f(p[P_PDEC] * 6.644f);
     b->p_coef = fm_exp2f(-9.966f / (t * b->sr));
-    /* frequencies as phase increments per sample */
     st = b->p_env * p[P_PENV] * p[P_PENV] * 48.0f + pit_st;
-    f = b->base_hz * fm_exp2f(st * (1.0f / 12.0f)) / b->sr;
-    b->f0 = fm_minf(f, 0.45f);
-    f = b->f0 * RATIO[(int)p[P_M1_RATIO]] * fm_exp2f(r1_oct);
-    b->fr1 = fm_minf(f, 0.45f);
-    f = b->f0 * RATIO[(int)p[P_M2_RATIO]] * fm_exp2f(r2_oct);
-    b->fr2 = fm_minf(f, 0.45f);
-    idx1 = fm_clampf(p[P_M1_IDX] + i1, 0.0f, 1.0f);
-    idx2 = fm_clampf(p[P_M2_IDX] + i2, 0.0f, 1.0f);
-    b->t1 = idx1 * idx1 * 1.6f * b->m_env * b->lk_idx;                           /* modulation depth in turns (1.6 = ~10 rad) */
-    b->t2 = idx2 * idx2 * 1.6f * b->m_env * b->lk_idx;
+    b->note_eff = fm_clampf(b->note_pos + st, 0.0f, 132.0f);
+    b->f0 = fm_minf(440.0f * fm_exp2f((b->note_eff - 69.0f) * (1.0f / 12.0f)) / b->sr, 0.45f);     /* the sub follows the pitch */
+    b->e_harm = fm_clampf(p[P_HARM] + harm_add, 0.0f, 1.0f);
+    b->e_timb = fm_clampf(p[P_TIMBRE] + p[P_TENV] * b->m_env + tim_add, 0.0f, 1.0f);
+    b->e_morph = fm_clampf(p[P_MORPH] + p[P_MENV] * b->m_env + mor_add, 0.0f, 1.0f);
+    b->e_drv = fm_clampf(p[P_DRIVE] + drv_add, 0.0f, 1.0f);
     /* the low-pass: a state-variable filter (trapezoidal), cutoff 80 Hz .. 20 kHz, env and LFO in octaves */
     fc = 80.0f * fm_exp2f(8.0f * fm_clampf(p[P_CUTOFF] + b->lk_cut, 0.0f, 1.0f) + 5.0f * p[P_FENV] * b->m_env + cut_oct);
     fc = fm_clampf(fc, 20.0f, 0.45f * b->sr);
@@ -540,10 +617,9 @@ int bleep_ext_alive(const Bleep *b) { return b->since_tick < (uint32_t)(b->sr * 
 /* ------------------------------------------------------------------------ audio --- */
 void bleep_process(Bleep *b, float *mono, uint32_t n)
 {
-    uint32_t i;
+    uint32_t done = 0;
     int ext = (int)b->project.p[P_CLOCK] == CLK_EXT;
-    float fb = b->project.p[P_FB], fold = b->project.p[P_FOLD], sub = b->project.p[P_SUB];
-    float drive = 0.5f + 3.0f * b->project.p[P_DRIVE], dcomp = 0.6f / (0.5f + 0.25f * drive);   /* drive 0.5 = the old 2.0 */
+    float sub = b->project.p[P_SUB];
     float step_len = b->sr * 15.0f / b->project.p[P_TEMPO];
     b->step_len = step_len;
     b->since_tick = b->since_tick > 0x7FFFFFFFu ? b->since_tick : b->since_tick + n;
@@ -558,71 +634,74 @@ void bleep_process(Bleep *b, float *mono, uint32_t n)
             }
         }
     }
-    for (i = 0; i < n; i++) {
-        float s = 0.0f, y;
-        if (b->playing && !ext) {
-            b->step_acc += 1.0f;
-            if (b->step_acc >= step_len) {
-                b->step_acc -= step_len;
-                step_advance(b);
+    while (done < n) {                         /* the voice is rendered in runs of up to one control period (16 samples) */
+        uint32_t seg = CTL_N - (b->ctl & (CTL_N - 1u)), i;
+        float blk[CTL_N];
+        float drive, dcomp;
+        if (seg > n - done)
+            seg = n - done;
+        if (b->playing && !ext) {              /* the internal clock, sample by sample (a trigger lands at the start of its run) */
+            for (i = 0; i < seg; i++) {
+                b->step_acc += 1.0f;
+                if (b->step_acc >= step_len) {
+                    b->step_acc -= step_len;
+                    step_advance(b);
+                }
             }
         }
-        if ((b->ctl++ & (CTL_N - 1u)) == 0u) {
+        if ((b->ctl & (CTL_N - 1u)) == 0u) {
+            motion_apply(b);
             lfo_update(b);
             if (b->active)
                 voice_update(b);
         }
+        b->ctl += seg;
         if (!b->active) {
-            mono[i] = 0.0f;
+            for (i = 0; i < seg; i++)
+                mono[done + i] = 0.0f;
+            done += seg;
             continue;
         }
-        if (b->attacking) {                    /* a 32-sample ramp: no click on the attack */
-            b->a_env += 1.0f / 32.0f;
-            if (b->a_env >= 1.0f) {
-                b->a_env = 1.0f;
-                b->attacking = 0;
-            }
-        } else {
-            b->a_env *= b->a_coef;
-            if (b->a_env < 1e-4f) {
-                b->active = 0;
-                b->ic1 = b->ic2 = 0.0f;
-                mono[i] = 0.0f;
+        pl_render(&b->pl, (int)b->project.p[P_ENGINE], b->note_eff, b->e_harm, b->e_timb, b->e_morph, b->lk_idx, blk, (int)seg);
+        drive = 0.5f + 3.0f * b->e_drv;
+        dcomp = 0.6f / (0.5f + 0.25f * drive);        /* drive 0.5 = the old 2.0 */
+        for (i = 0; i < seg; i++) {
+            float s = blk[i], y;
+            if (!b->active) {                  /* the envelope ended earlier in this run */
+                mono[done + i] = 0.0f;
                 continue;
             }
+            if (b->attacking) {                /* a 32-sample ramp: no click on the attack */
+                b->a_env += 1.0f / 32.0f;
+                if (b->a_env >= 1.0f) {
+                    b->a_env = 1.0f;
+                    b->attacking = 0;
+                }
+            } else {
+                b->a_env *= b->a_coef;
+                if (b->a_env < 1e-4f) {
+                    b->active = 0;
+                    b->ic1 = b->ic2 = 0.0f;
+                    mono[done + i] = 0.0f;
+                    continue;
+                }
+            }
+            b->m_env *= b->m_coef;
+            b->p_env *= b->p_coef;
+            b->phs += 0.5f * b->f0;
+            if (b->phs >= 1.0f) b->phs -= 1.0f;
+            if (sub > 0.001f)
+                s += sub * 0.8f * fm_sin_turns(b->phs);
+            s *= b->a_env * b->out_lvl;
+            {                                  /* low-pass */
+                float v3 = s - b->ic2, v1 = b->a1 * b->ic1 + b->a2 * v3, v2 = b->ic2 + b->a2 * b->ic1 + b->a3 * v3;
+                b->ic1 = fm_flush(2.0f * v1 - b->ic1);
+                b->ic2 = fm_flush(2.0f * v2 - b->ic2);
+                y = v2;
+            }
+            mono[done + i] = dcomp * fm_tanhf(drive * y);      /* a little drive: weight and a rounder top */
         }
-        b->m_env *= b->m_coef;
-        b->p_env *= b->p_coef;
-        b->t1s += (b->t1 - b->t1s) * 0.06f;      /* the control rate is 16 samples: smooth the indexes, no zipper */
-        b->t2s += (b->t2 - b->t2s) * 0.06f;
-        b->ph[0] += b->f0;
-        b->ph[1] += b->fr1;
-        b->ph[2] += b->fr2;
-        b->phs += 0.5f * b->f0;
-        if (b->phs >= 1.0f) b->phs -= 1.0f;
-        if (b->ph[0] >= 1.0f) b->ph[0] -= 1.0f;
-        if (b->ph[1] >= 1.0f) b->ph[1] -= 1.0f;
-        if (b->ph[2] >= 1.0f) b->ph[2] -= 1.0f;
-        {                                      /* M2 -> M1 -> C, the carrier feeding itself, then a sine folder */
-            float m2 = fm_sin_turns(b->ph[2]);
-            float m1 = fm_sin_turns(b->ph[1] + b->t2s * m2);
-            float fbk = fb * fb * 0.55f * (0.35f + 0.65f * b->m_env);       /* turns: 0 = a sine, up to a rough saw */
-            float g = 1.0f + fold * fold * 7.0f * (0.4f + 0.6f * b->m_env);        /* the fold opens with the modulation */
-            s = fm_sin_turns(b->ph[0] + b->t1s * m1 + fbk * b->fbz);
-            b->fbz = fm_flush(s);
-            if (fold > 0.001f)
-                s = fm_sin_turns(s * g * 0.25f);
-        }
-        if (sub > 0.001f)
-            s += sub * 0.8f * fm_sin_turns(b->phs);
-        s *= b->a_env * b->out_lvl;
-        {                                      /* low-pass */
-            float v3 = s - b->ic2, v1 = b->a1 * b->ic1 + b->a2 * v3, v2 = b->ic2 + b->a2 * b->ic1 + b->a3 * v3;
-            b->ic1 = fm_flush(2.0f * v1 - b->ic1);
-            b->ic2 = fm_flush(2.0f * v2 - b->ic2);
-            y = v2;
-        }
-        mono[i] = dcomp * fm_tanhf(drive * y);      /* a little drive: weight and a rounder top */
+        done += seg;
     }
 }
 
@@ -635,11 +714,14 @@ void bleep_init(Bleep *b, float sr)
     for (i = 0; i < sizeof *b; i++)
         z[i] = 0;
     b->sr = sr;
+    pl_init(&b->pl, sr);
     b->clk_port = -1;
     b->pos = -1;
     b->clk_idle = 0x7FFFFFFFu;                 /* no clock seen yet */
     b->since_tick = 0x7FFFFFFFu;
     b->project.magic = BL_MAGIC;
+    for (k = 0; k < BL_LANES; k++)
+        b->project.lane_id[k] = -1;
     b->lk_lvl = b->lk_idx = 1.0f;
     b->project.scope = RG_TRIG | RG_NOTE;      /* a new sequence draws triggers and notes, the sound stays */
     for (k = 0; k < P_COUNT; k++)
@@ -656,6 +738,9 @@ int bleep_project_valid(const BleepProject *p)
     for (k = 0; k < P_COUNT; k++)
         if (!(p->p[k] >= bleep_params[k].lo && p->p[k] <= bleep_params[k].hi))   /* also rejects NaN */
             return 0;
+    for (k = 0; k < BL_LANES; k++)
+        if (p->lane_id[k] != -1 && !bleep_motion_ok(p->lane_id[k]))
+            return 0;
     for (k = 0; k < BL_STEPS; k++)
         if (p->step[k].deg < 0 || p->step[k].deg > 47 || p->step[k].trig > 1u || p->step[k].dec < -50 ||
             p->step[k].dec > 50 || p->step[k].cut < -50 || p->step[k].cut > 50 || p->step[k].soft > 90u)
@@ -668,6 +753,8 @@ void bleep_load(Bleep *b, const BleepProject *p)
     b->project = *p;
     b->project.p[P_CLOCK] = clock;          /* the rig's setup, not part of a pattern: a recall keeps it */
     b->project.p[P_MIDICH] = midich;
+    b->rec = 0;                             /* a recalled pattern is not being recorded over */
+    b->lane_touched = 0;
     if (b->pos >= nsteps(b))
         b->pos = nsteps(b) - 1;
 }

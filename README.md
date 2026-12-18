@@ -1,8 +1,10 @@
 # BRUER BLEEPY — a bleep machine for the M-VAVE FM-1
 
 Custom firmware that turns the M-VAVE FM-1 pocket synth into a **bleep / hypnotic-techno machine**: a 16-step random
-sequencer, a percussive 3-operator FM voice (1 carrier + 2 modulators) with a resonant low-pass filter with feedback and wavefolder, a tempo-synced delay, a reverb, and an
-assignable LFO. Made for live use next to a drum machine. Unofficial, independent of M-VAVE.
+sequencer, a voice built on **seven sound engines adapted from Mutable Instruments Plaits** (analog, waveshaper, modal,
+string, kick, wavetable, hi-hat) with a resonant low-pass filter, a tempo-synced delay, a reverb, an assignable LFO, and
+**motion recording**: knob movements you make while it plays are recorded and looped with the pattern. Made for live use
+next to a drum machine. Unofficial, independent of M-VAVE.
 
 > **Use at your own risk.** Installing custom firmware is done at your own responsibility. The installer only writes the
 > app area; the bootloader (with its USB-MIDI recovery mode) is untouched, and the stock firmware can be restored from the
@@ -12,6 +14,8 @@ assignable LFO. Made for live use next to a drum machine. Unofficial, independen
 
 Get `bleep-fm1.fwsc` from the [Releases](../../releases) page and install it with fm1-base's installer
 (`tools/fm1_install.py`, over USB-MIDI, FM-1 connected), or with the web installer of fm1-base.
+
+**0.4 changes the slot format: slots saved with 0.3 will not load.**
 
 ## Before you flash
 
@@ -23,14 +27,17 @@ with your firmware version, installer, OS, cable and the full error message.
 
 ## Quick tour
 
+- **PRESET encoder** picks the engine: ANALOG, WAVESHAPER, MODAL, STRING, KICK, WAVETABLE, HI-HAT. Each has three knobs, HARMONICS / TIMBRE / MORPH, as on Plaits.
 - **White keys** (16): step triggers. Tap = toggle. Hold a white key and turn **K1-K4** to edit that step: decay, cutoff, velocity, note.
-- **Black keys** (11): which parameter groups the random draw touches (triggers, notes, scale, ratios, indexes, decays, pitch env,
+- **Black keys** (11): which parameter groups the random draw touches (triggers, notes, scale, harmonics, timbre/morph, decays, pitch env,
   resonance, filter env, LFO); the last one switches the LFO between free-running and locked to the clock.
-- **SEQ** new random sequence · **ARP** small mutation · **REC** all steps on, **HOME+REC** all off · **SAVE** / **HOME+SAVE** save / recall slot.
-- **ALGORITHM encoder** = filter cutoff, on every page. **PRESET** = 6 starting sounds.
-- **EDIT** again: a second oscillator page (FEEDBACK, FOLD, SUB, DRIVE). **FX** again: DELAY (wet, type mono / stereo / ping pong / echo, tempo-synced time, feedback), then REVERB (wet, spring / hall / big hall, decay, tone).
+- **SEQ** new random sequence · **ARP** small mutation · **SAVE** / **HOME+SAVE** save / recall slot.
+- **REC**: press PLAY, then REC, and turn K1-K4 or the ALGORITHM encoder (cutoff). The movement is written step by step and played back in a loop, gliding between steps. Press REC again to stop. Six lanes (one per parameter); **HOME+REC** clears them all; they are saved with the slot.
+- **ALGORITHM encoder** = filter cutoff, on every page. **EDIT** again: VOICE page (timbre env, morph env, SUB, DRIVE). **FX** again: DELAY, then REVERB.
 - Notes always fill all 16 steps; when a note is still ringing over an untriggered step, the pitch jumps to that step's note (legato, no new attack).
 - Clock: internal, or external MIDI clock (24 ppq, Start/Stop/Continue) over USB or the 3.5 mm TRS MIDI input.
+
+CPU on the device: about 32% in the worst case (Modal engine with LFO, delay and reverb on).
 
 Full control reference (in Italian) below.
 
@@ -45,7 +52,7 @@ python3 base/tools/fm1_install.py build/bleep-fm1.fwsc
 ```
 
 Host simulator (no hardware): `python3 base/tools/build.py . --host`, then `build/host/bleep-fm1_host tests/sim.txt`.
-Engine tests: `cc -O2 -ffp-contract=off -std=c99 -Ibase/include -Idsp dsp/bleep.c tests/test_engine.c -lm -o test_engine && ./test_engine`.
+Engine tests: `cc -O2 -ffp-contract=off -std=c99 -Ibase/include -Idsp dsp/bleep.c dsp/fx.c dsp/plaits.c tests/test_engine.c -lm -o test_engine && ./test_engine`.
 
 Note: the package identity `id_prefix = "FM-1_7501"` in `fm1.toml` is a development value. Saved slots use the same flash
 offsets as other fm1-base firmwares, so installing one over another can erase the other's slots. Status: tested in the
@@ -55,6 +62,10 @@ simulator and on one FM-1; external clock sync verified with a drum machine thro
 
 MPL-2.0 (see `LICENSE`). Built on [fm1-base](https://github.com/charlesvestal/fm1-base) by Charles Vestal and
 [felucca-bsp](https://github.com/hugelton/felucca-bsp) by Leo Kuroshita, both MPL-2.0 (full credits in fm1-base's CREDITS.md).
+
+The sound engines are adapted from [Plaits](https://github.com/pichenettes/eurorack/tree/master/plaits) and stmlib by
+Mutable Instruments (Émilie Gillet), MIT licence: the notice is in `LICENSE-PLAITS.txt`. The wavetable data is generated
+from Plaits's own tables (`tools/gen_plaits_waves.py`). This project is not affiliated with Mutable Instruments.
 
 ---
 
@@ -72,19 +83,26 @@ oppure **REC** per la modalità Download. Se hai dubbi, fermati e chiedi indican
 ## Cosa fa
 
 1. **Sequenze casuali**: un pulsante genera una nuova sequenza, da 1 a 16 step. I trigger possono essere casuali oppure assegnati a mano (tasti bianchi).
-2. **Voce FM percussiva a 3 operatori**: 1 carrier e 2 modulatori, con filtro passa-basso in uscita.
+2. **Voce con sette motori di Plaits** (analogico, waveshaper, modale, corda, cassa, wavetable, hi-hat), con filtro passa-basso in uscita. L'encoder PRESET sceglie il motore.
 3. **LFO assegnabile**: 5 forme d'onda, 9 destinazioni.
 
 ### La voce
 
-M2 modula M1 e M1 modula il carrier. Sul carrier agiscono poi, nella seconda pagina dell'oscillatore (EDIT premuto due volte):
+I motori sono riscritti in C a partire da [Plaits](https://github.com/pichenettes/eurorack/tree/master/plaits) di Mutable Instruments (Émilie Gillet, licenza MIT, testo in `LICENSE-PLAITS.txt`). Ogni motore ha tre manopole, le stesse di Plaits: **HARMONICS**, **TIMBRE**, **MORPH**.
 
-- **FEEDBACK**: il carrier si rimodula da solo, da sinusoide a dente di sega ruvido; l'effetto è più forte all'attacco (segue MOD DECAY).
-- **FOLD**: wavefolder dopo la FM, aggiunge armoniche metalliche.
-- **SUB**: una sinusoide un'ottava sotto.
-- **DRIVE**: saturazione in uscita (50 % = valore di sempre).
+| Motore | HARMONICS | TIMBRE | MORPH |
+| --- | --- | --- | --- |
+| ANALOG | intervallo tra le due voci (unisono, quinta, ottava…) | onda quadra e sync | forma dell'onda a dente di sega |
+| WAVESHAPER | forma del waveshaper | apertura del wavefolder | pendenza dell'onda |
+| MODAL | struttura: la spaziatura dei parziali | luminosità | smorzamento |
+| STRING | struttura: tra corda morbida e rigida | luminosità | smorzamento |
+| KICK | quantità di FM e saturazione | tono | decadimento |
+| WAVETABLE | la banca di onde (4 banche da 64 onde: additive, formanti, vocali/digitali) | posizione nella tabella, asse 1 | posizione nella tabella, asse 2 |
+| HI-HAT | quanto rumore | tono | decadimento |
 
-Il carrier suona alla frequenza della nota. I due modulatori hanno un rapporto scelto da una lista di 16 valori (0.25, 0.5, 0.75, 1, 1.41, 1.5, 2, 2.5, 2.76, 3, 3.5, 4, 5, 6, 7, 8: i valori non interi danno suoni metallici da campana) e un indice di modulazione. Un inviluppo di decadimento (MOD DECAY) chiude insieme l'indice e il filtro, un altro (AMP DECAY) il volume, e un inviluppo di pitch (PITCH ENV) fa i "zap" e i colpi di cassa. Ogni nota riparte con le fasi a zero, quindi l'attacco è sempre uguale. Il volume ha una rampa di 0,7 ms contro i click.
+Il kick suona due ottave sotto la nota della sequenza, così le stesse note danno una cassa senza cambiare ottava.
+
+MOD DECAY chiude, dopo ogni nota, TIMBRE e MORPH (di quanto lo decidono TIMBRE ENV e MORPH ENV, nella pagina VOICE) e il filtro; AMP DECAY è il volume; PITCH ENV e PITCH DEC danno la caduta di pitch. SUB aggiunge un seno un'ottava sotto, DRIVE satura l'uscita.
 
 Il filtro è un passa-basso a 12 dB/ottava con risonanza, da 80 Hz a 20 kHz, aperto dall'inviluppo (FILT ENV).
 
@@ -112,60 +130,58 @@ I MIDI note-on in ingresso suonano la voce solo se imposti MIDI CH a un canale (
 | **HOME + SEQ** | solo nuovi trigger (sempre) |
 | **SEL + SEQ** | solo nuove note |
 | **ARP** | piccolo ritocco degli stessi gruppi: cambia 1 o 2 step e sposta di poco i parametri del suono (±10 % circa) |
-| **REC** / **HOME + REC** | tutti gli step accesi / tutti spenti (HOME+REC azzera anche i valori per step) |
-| **Tasti bianchi** (16, da sinistra a destra) | un tocco accende o spegne il trigger degli step 1-16 (al rilascio). Tenuti premuti, K1-K4 editano quello step: **K1 DECAY**, **K2 CUTOFF** (entrambi come scostamento dal valore globale, -50…+50), **K3 VELOCITY** (10-100 %), **K4 NOTE** (grado di scala). Si possono tenere premuti più tasti e modificarli insieme; se giri un knob il trigger non cambia |
-| **Tasti neri** (11, da sinistra a destra) | i primi dieci accendono e spengono un gruppo del sorteggio: TRIGGERS, NOTES, ROOT AND SCALE, RATIOS, INDEXES, DECAYS, PITCH ENV, RESONANCE, FILTER ENV, LFO. L'undicesimo è LFO SYNC |
+| **REC** / **HOME + REC** | arma la registrazione dei movimenti dei knob (LED acceso, "REC" nell'intestazione) / cancella tutti i movimenti registrati |
+| **Tasti bianchi** (16, da sinistra a destra) | accendono e spengono il trigger degli step 1-16 |
+| **Tasti neri** (11, da sinistra a destra) | i primi dieci accendono e spengono un gruppo del sorteggio: TRIGGERS, NOTES, ROOT AND SCALE, HARMONICS, TIMBRE MORPH, DECAYS, PITCH ENV, RESONANCE, FILTER ENV, LFO. L'undicesimo è LFO SYNC |
 | **PLAY** | start / stop (con HOME: panic, silenzia tutto) |
 | **OCT− / OCT+** | ottava −2…+2 |
-| **PRESET** | 6 suoni di partenza (BLEEP, PING, ZAP, BELL, ACID, WOBBLE): cambiano solo la voce, non la sequenza |
-| **ALGORITHM** | cutoff del filtro, su qualsiasi pagina (2 % a scatto). |
+| **PRESET** | sceglie il motore (ANALOG, WAVESHAPER, MODAL, STRING, KICK, WAVETABLE, HI-HAT) e ne carica i valori di partenza: cambia solo la voce, non la sequenza |
+| **ALGORITHM** | cutoff del filtro, su qualsiasi pagina (2 % a scatto) |
 | **SELECT** | pagina successiva / precedente |
-| **EDIT, ENV, FX, LFO, GLO, SEL** | vanno alla pagina OSCILLATORI (EDIT ancora: FEEDBACK, FOLD, SUB, DRIVE), INVILUPPI, FILTRO, LFO, SEQUENCER (GLO ancora: SYNC e MIDI), SCALA |
+| **EDIT, ENV, FX, LFO, GLO, SEL** | vanno alla pagina MOTORE (EDIT ancora: VOICE), INVILUPPI, FILTRO (FX ancora: DELAY, poi REVERB), LFO, SEQUENCER (GLO ancora: SYNC e MIDI), SCALA |
 | **K1-K4** | i quattro parametri della pagina |
-| **SAVE** / **HOME + SAVE** | salva nello slot corrente / lo richiama: voce, sequenza, valori per step, gruppi del sorteggio, tempo (4 slot; lo slot 1 si carica all'accensione) |
+| **SAVE** / **HOME + SAVE** | salva / carica lo slot (4 slot, sequenza e suono); lo slot 1 si carica all'accensione |
 | **HOME + ALGORITHM** | sceglie lo slot |
 
-LED dei tasti bianchi: acceso = trigger attivo; durante il play lo step corrente si inverte (un trigger acceso si spegne, uno spento si accende). LED dei tasti neri: acceso = gruppo nel sorteggio (l'ultimo: LFO sincronizzato). I gruppi attivi si salvano con lo slot. Il cutoff non è mai nel sorteggio: lo regola l'encoder ALGORITHM. I valori per step si salvano con lo slot; SEQ e ARP non li toccano. Il LED di SAVE acceso = modifiche non salvate.
-
-### Note e legato
-
-La sequenza di note copre sempre tutti e 16 gli step, anche quelli spenti o oltre la lunghezza impostata (lo schermo mostra la nota di ogni step, più scura se il trigger è spento). I trigger decidono solo cosa suona. Se una nota ha ancora coda quando arriva uno step senza trigger, il pitch passa subito alla nota di quello step e l'inviluppo continua, senza nuovo attacco e senza scivolare (legato): più il decay è lungo, più a lungo si sente la nota successiva. Con un decay corto la nota è già finita. Uno step con trigger riparte con il suo attacco.
+LED dei tasti bianchi: acceso = trigger attivo; durante il play lo step corrente si inverte (un trigger acceso si spegne, uno spento si accende). LED dei tasti neri: acceso = gruppo nel sorteggio (l'ultimo: LFO sincronizzato). I gruppi attivi si salvano con lo slot. Il cutoff non è mai nel sorteggio: lo regola l'encoder ALGORITHM. Il LED di SAVE acceso = modifiche non salvate.
 
 ### Pagine
 
 | Pagina | K1 | K2 | K3 | K4 |
 | --- | --- | --- | --- | --- |
-| OSCILLATORI | M1 RATIO | M2 RATIO | M1 INDEX | M2 INDEX |
-| TIMBRO (EDIT di nuovo) | FEEDBACK | FOLD | SUB | DRIVE |
+| MOTORE (nome del motore in alto) | HARMONICS | TIMBRE | MORPH | AMP DECAY |
+| VOICE | TIMBRE ENV | MORPH ENV | SUB | DRIVE |
 | INVILUPPI | AMP DECAY | MOD DECAY | PITCH ENV | PITCH DEC |
 | FILTRO | CUTOFF | RESONANCE | FILT ENV | LEVEL |
-| DELAY (FX di nuovo) | WET | TYPE | TIME | FDBK |
-| REVERB (FX ancora) | WET | DEPTH | DECAY | TONE |
 | LFO | RATE (0,05-40 Hz) | DEPTH | SHAPE | DEST |
-| SEQUENCER | STEPS | TEMPO | DENSITY | |
+| SEQUENCER | STEPS | TEMPO | DENSITY | TRIGGERS |
 | SCALA | ROOT | SCALE | RANGE | OCTAVE |
+| DELAY | WET | TYPE (MONO, STEREO, PING PONG, ECHO) | TIME (1/16…1/2, sincronizzato) | FEEDBACK |
+| REVERB | WET | DEPTH (SPRING, HALL, BIG HALL) | DECAY | TONE |
 | SYNC, MIDI | CLOCK | MIDI CH | | |
 
-**LFO**: forme SINE, TRIANGLE, SAW, SQUARE, S&H. Destinazioni: CUTOFF, RESO, M1 INDEX, M2 INDEX, M1 RATIO e M2 RATIO (spostano il rapporto fino a mezza ottava: suoni inarmonici che si muovono), PITCH (profondità al quadrato: i valori bassi danno un vibrato), DECAY, LEVEL (tremolo). Con LFO SYNC spento l'LFO gira libero (0,05-40 Hz) e riparte da zero a ogni PLAY. Con LFO SYNC acceso un ciclo dura un numero intero di step, seguendo il tempo o il clock esterno: RATE sceglie tra 1/2, 1, 2, 3, 4, 6, 8, 12, 16, 24, 32 e 64 step.
+**LFO**: forme SINE, TRIANGLE, SAW, SQUARE, S&H. Destinazioni: CUTOFF, RESO, TIMBRE, MORPH, HARMONICS, DRIVE, PITCH (profondità al quadrato: i valori bassi danno un vibrato), DECAY, LEVEL (tremolo). Con LFO SYNC spento l'LFO gira libero (0,05-40 Hz) e riparte da zero a ogni PLAY. Con LFO SYNC acceso un ciclo dura un numero intero di step, seguendo il tempo o il clock esterno: RATE sceglie tra 1/2, 1, 2, 3, 4, 6, 8, 12, 16, 24, 32 e 64 step.
 
-### Effetti (FX, premuto più volte)
+## REC: registrare i movimenti dei knob
 
-FX porta alla pagina FILTRO, poi DELAY, poi REVERB (e di nuovo FILTRO). L'effetto è stereo e sta dopo la voce.
+1. Premi **PLAY**, poi **REC** (il LED si accende).
+2. Gira K1-K4 della pagina corrente o ALGORITHM (cutoff): il valore viene scritto nello step che sta suonando e continua a seguire il knob finché REC resta armato.
+3. Premi di nuovo **REC** per fermare: il movimento viene riprodotto in loop con il pattern, con transizione dolce tra uno step e l'altro.
+4. Riregistrare lo stesso parametro sovrascrive la sua corsia. Le corsie sono 6: la settima prende il posto della più vecchia.
+5. **HOME + REC** cancella tutto. Le corsie si salvano e richiamano con lo slot (SAVE).
 
-- **DELAY**: WET, TYPE (MONO; STEREO, con un solo anello di ripetizioni, una seconda presa 11 ms dopo per la larghezza, e le ripetizioni che si abbassano mentre la voce suona; PING PONG; ECHO con ripetizioni più scure e un leggero ondeggiamento), TIME sincronizzato al tempo o al clock esterno (1/16, 1/8, 3/16, 1/4, 3/8, 1/2), FDBK. Se il tempo supera 0,74 s (la lunghezza del buffer) viene dimezzato.
-- **REVERB**: WET, DEPTH (SPRING, HALL, BIG HALL), DECAY, TONE. A WET = 0 il riverbero si spegne da solo dopo qualche secondo e non pesa sulla CPU.
-
-Occupano circa 176 KB della RAM grande dell'FM-1. Quando WET è a 0 il suono è identico a prima.
+Un parametro con una corsia segue la corsia: per muoverlo a mano senza registrare, cancella con HOME + REC. Si registrano solo i parametri continui (non motore, scala, step, tempo, clock, MIDI).
 
 ## Cosa manca (per scelta, o ancora da fare)
 
 - Probabilità o accento per step, e timbro diverso per step (parameter lock).
 - CC MIDI per i parametri.
-- Più di 8 step.
-- Oversampling: a note alte e con indici alti la FM può produrre aliasing. L'ho misurato solo in modo grossolano.
+- Oversampling: gli oscillatori di Plaits sono a banda limitata (PolyBLEP), ma ad altissime note può esserci un po' di aliasing nel waveshaper.
 
 ## Come si costruisce
 
 Vedi la sezione *Build* sopra: clona questo repository, clona fm1-base in `base/`, prepara il toolchain (README di fm1-base),
 poi `python3 base/tools/build.py .` e `fm1_install.py`. Se vuoi tornare al firmware originale usa la pagina
 "Back to the stock firmware" dell'installer di fm1-base.
+
+Gli slot salvati usano gli stessi offset di flash degli altri firmware su questa base: installare uno sopra l'altro può cancellare i suoi slot. Con la 0.4 il formato degli slot è cambiato: gli slot salvati con la 0.3 non si caricano più.
